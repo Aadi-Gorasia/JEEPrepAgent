@@ -10,8 +10,10 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -30,6 +32,8 @@ HW = re.compile(r"\b(hw|home\s*work|dpp|assignment|exercise|intext|questions?\s*
 KEY = re.compile(r"\b(solution|answer\s*key|soln|solns)\b", re.I)
 STOP = {"homework", "dpp", "module", "pdf", "from", "complete", "lecture", "notes", "exercise", "intext", "questions", "question", "all", "the", "and", "for", "with", "chapter", "subjective", "objective", "physics", "chemistry", "maths", "mathematics"}
 ROOT_NAME = "Study Workflow"
+BASELINE_CHAT_COUNTS = {"active": 109, "active_chat": 659, "older_1": 492, "older_2": 561}
+SAMPLE_NAME = "Sample Math Homework"
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,7 @@ class Item:
     source_name: str
     path: Path | None
     status: str
+    chat_role: str = ""
 
     @property
     def key(self) -> str:
@@ -50,10 +55,48 @@ class Item:
 def items_from_manifest(import_root: Path) -> list[Item]:
     db = sqlite3.connect(f"file:{import_root / 'manifest.sqlite3'}?mode=ro", uri=True)
     try:
-        rows = db.execute("SELECT chat_id,message_id,sent_at,text,source_name,destination,status FROM messages WHERE status IN ('downloaded','duplicate','text_homework') ORDER BY sent_at,message_id").fetchall()
+        role = "chat_role" if any(column[1] == "chat_role" for column in db.execute("PRAGMA table_info(messages)")) else "'' AS chat_role"
+        rows = db.execute(f"SELECT chat_id,message_id,sent_at,text,source_name,destination,status,{role} FROM messages WHERE status IN ('downloaded','duplicate','text_homework') ORDER BY sent_at,message_id").fetchall()
     finally:
         db.close()
-    return [Item(int(a), int(b), datetime.fromisoformat(c).astimezone(IST), d or "", e or "", Path(f) if f else None, g) for a,b,c,d,e,f,g in rows]
+    return [Item(int(a), int(b), datetime.fromisoformat(c).astimezone(IST), d or "", e or "", Path(f) if f else None, g, h or "") for a,b,c,d,e,f,g,h in rows]
+
+
+def baseline_reconciliation(import_root: Path) -> dict:
+    """Safely determine whether the full four-chat baseline is reconciled.
+
+    The collector uses WAL mode. A short read-only transaction sees either a
+    consistent prior snapshot or a completed newer snapshot; a lock/error is a
+    retry condition, never evidence that collection is complete.
+    """
+    manifest = import_root / "manifest.sqlite3"
+    expected = dict(BASELINE_CHAT_COUNTS)
+    result = {"ready": False, "expected": expected, "counts": {}, "failed": None}
+    if not manifest.is_file():
+        result["reason"] = "manifest is not available yet"
+        return result
+    try:
+        db = sqlite3.connect(f"file:{manifest}?mode=ro", uri=True, timeout=2)
+        try:
+            db.execute("PRAGMA busy_timeout=2000")
+            rows = db.execute("SELECT chat_role, COUNT(*) FROM messages GROUP BY chat_role").fetchall()
+            result["counts"] = {role: int(count) for role, count in rows}
+            result["failed"] = int(db.execute("SELECT COUNT(*) FROM messages WHERE status='failed'").fetchone()[0])
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        result["reason"] = f"manifest read will retry: {type(exc).__name__}: {exc}"
+        return result
+    missing = {role: minimum for role, minimum in expected.items() if result["counts"].get(role, 0) < minimum}
+    if result["failed"]:
+        result["reason"] = f"{result['failed']} failed message(s) remain"
+    elif missing:
+        result["reason"] = "baseline chat counts not yet reconciled"
+        result["missing"] = missing
+    else:
+        result["ready"] = True
+        result["reason"] = "all baseline chat counts reconciled with no failed messages"
+    return result
 
 
 def workflow_location(workflow_root: Path | None = None) -> Path:
@@ -135,6 +178,215 @@ def save_atomic(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+
+
+def save_new_atomic(path: Path, data: bytes) -> bool:
+    """Atomically create a file without replacing an existing user artifact."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def sample_paths(workflow_root: Path) -> tuple[Path, Path, Path]:
+    directory = workflow_root / "Sample Packets" / "Mathematics"
+    return (directory / f"{SAMPLE_NAME}.pdf", directory / f"{SAMPLE_NAME}.json",
+            directory / f"{SAMPLE_NAME}.status.json")
+
+
+def readable_math_homework(item: Item) -> dict | None:
+    """Return evidence for a direct, unambiguous Mathematics assignment PDF.
+
+    Samples intentionally do not use a nearby file as a proxy for a text-only
+    assignment: that could attach a lecture, solution, or unrelated textbook.
+    """
+    if (item.status not in ("downloaded", "duplicate") or subject_of(item) != "Mathematics" or
+            not item.path or item.path.suffix.lower() != ".pdf" or not item.path.is_file() or
+            not item.text.strip() or not HW.search(item.text) or KEY.search(item.text + " " + item.source_name)):
+        return None
+    # The assignment text and its own PDF must both clearly identify Mathematics
+    # or a well-known maths topic. This rejects ambiguous module/book references.
+    math_signal = re.compile(r"\b(maths?|mathematics|algebra|calculus|trigonometry|coordinate|quadratic|integration|differentiation|sequence|permutation|combination)\b", re.I)
+    if not math_signal.search(item.text) or not math_signal.search(item.source_name + " " + item.text):
+        return None
+    try:
+        with pymupdf.open(item.path) as source:
+            if not source.is_pdf or source.needs_pass or not 1 <= source.page_count <= 20:
+                return None
+            extracted = "\n".join(source[index].get_text().strip() for index in range(source.page_count))
+            if len(re.sub(r"\s+", "", extracted)) < 40:
+                return None
+            return {"item": item, "source_pages": source.page_count,
+                    "sha256": hashlib.sha256(item.path.read_bytes()).hexdigest()}
+    except (OSError, RuntimeError, ValueError, pymupdf.FileDataError):
+        return None
+
+
+def select_sample_math_homework(import_root: Path) -> tuple[list[dict], str]:
+    """Pick a small, explicitly assigned set of PDFs with traceable message IDs."""
+    items = items_from_manifest(import_root)
+    by_chat = {}
+    for item in items:
+        by_chat.setdefault(item.chat_id, {})[item.message_id] = item
+    # A teacher's "above two sheets" instruction is a direct link to the two
+    # immediately preceding posts in the same chat. Accept only the complete
+    # pair, with consistent AM-GM sheet names and readable PDF page images.
+    for assignment in reversed(items):
+        if (assignment.status != "text_homework" or subject_of(assignment) != "Mathematics"
+                or not re.search(r"\babove two sheets\b", assignment.text, re.I)):
+            continue
+        prior = [by_chat[assignment.chat_id].get(assignment.message_id - offset) for offset in (2, 1)]
+        if any(source is None for source in prior):
+            continue
+        names = [source.source_name.lower() for source in prior]
+        if not all("am gm" in name and "level" in name and not KEY.search(name) for name in names):
+            continue
+        selected = []
+        total = 0
+        for source in prior:
+            if (source.status not in ("downloaded", "duplicate") or not source.path or
+                    source.path.suffix.lower() != ".pdf" or not source.path.is_file() or
+                    not 0 <= (assignment.sent - source.sent).total_seconds() <= 3600):
+                break
+            try:
+                with pymupdf.open(source.path) as pdf:
+                    if not pdf.is_pdf or pdf.needs_pass or not 1 <= pdf.page_count <= 20 or not all(
+                            page.get_text().strip() or page.get_images() or page.get_drawings() for page in pdf):
+                        break
+                    count = pdf.page_count
+                total += count
+                if total > 20:
+                    break
+                selected.append({"item": source, "assignment": assignment, "source_pages": count,
+                                 "sha256": hashlib.sha256(source.path.read_bytes()).hexdigest()})
+            except (OSError, RuntimeError, ValueError, pymupdf.FileDataError):
+                break
+        if len(selected) == 2:
+            return selected, "explicit same-chat two-sheet assignment"
+    candidates = [entry for item in items_from_manifest(import_root)
+                  if (entry := readable_math_homework(item)) is not None]
+    # Prefer the smallest direct packet, then the most recent assignment.
+    candidates.sort(key=lambda entry: (entry["source_pages"], -entry["item"].sent.timestamp(), entry["item"].key))
+    selected: list[dict] = []
+    pages = 0
+    for entry in candidates:
+        if len(selected) == 2 or pages + entry["source_pages"] > 20:
+            continue
+        selected.append(entry)
+        pages += entry["source_pages"]
+        # One direct assignment is enough for the intentionally small sample.
+        break
+    if not selected:
+        return [], "No direct, readable Mathematics homework PDF with explicit assignment text is available yet."
+    return selected, "ready"
+
+
+def render_sample_math_packet(selected: list[dict], output: Path) -> dict:
+    """Render a clearly labelled backlog sample without changing source PDFs."""
+    document = pymupdf.open()
+    cover = document.new_page()
+    y = 52
+    lines = ["SAMPLE — Mathematics Homework (Backlog)",
+             "Not part of the daily plan. Do not treat this as assigned today.",
+             "Original Telegram assignment and source pages follow."]
+    for entry in selected:
+        item = entry["item"]
+        assignment = entry.get("assignment", item)
+        lines += ["", f"Assigned: {assignment.sent:%d %b %Y, %H:%M} IST | {assignment.key}",
+                  f"Chat role: {assignment.chat_role} | Source: {item.source_name} ({item.key})",
+                  "Assigned message:"]
+        lines += [part for line in assignment.text.splitlines() for part in ([line[i:i+96] for i in range(0, len(line), 96)] or [""])][:12]
+    for line in lines:
+        if y > 790:
+            cover = document.new_page(); y = 50
+        cover.insert_text((45, y), line, fontsize=10 if not line.startswith("SAMPLE") else 16)
+        y += 17 if not line.startswith("SAMPLE") else 28
+    sources = []
+    for entry in selected:
+        item = entry["item"]
+        start = document.page_count + 1
+        with pymupdf.open(item.path) as source:
+            document.insert_pdf(source)
+        sources.append({
+            "id": item.key,
+            "assignment_id": entry.get("assignment", item).key,
+            "assignment_sent_at": entry.get("assignment", item).sent.isoformat(),
+            "chat_id": item.chat_id,
+            "message_id": item.message_id,
+            "sent_at": item.sent.isoformat(),
+            "chat_role": item.chat_role,
+            "assigned_message_text": entry.get("assignment", item).text,
+            "source_name": item.source_name,
+            "original_path": str(item.path),
+            "sha256": entry["sha256"],
+            "source_pdf_pages": [1, entry["source_pages"]],
+            "sample_packet_pages": [start, document.page_count],
+        })
+    if not document.is_pdf or document.page_count < 2:
+        document.close()
+        raise ValueError("Sample packet did not contain a readable source PDF")
+    payload = document.tobytes(garbage=3, deflate=True)
+    document.close()
+    # Verify the bytes that will be published, rather than only the source.
+    with pymupdf.open(stream=payload, filetype="pdf") as verify:
+        if verify.page_count < 2:
+            raise ValueError("Sample packet verification failed")
+    return {"sample": True, "kind": "backlog", "subject": "Mathematics",
+            "title": "SAMPLE — Mathematics Homework (Backlog)",
+            "source_page_total": sum(entry["source_pages"] for entry in selected),
+            "sources": sources, "packet_pages": 1 + sum(entry["source_pages"] for entry in selected),
+            "pdf_bytes": payload}
+
+
+def sample_math_packet(import_root: Path, workflow_root: Path | None = None) -> dict:
+    """Create the one-time sample only after the immutable baseline gate passes."""
+    workflow = workflow_location(workflow_root)
+    output, sidecar, status_path = sample_paths(workflow)
+    gate = baseline_reconciliation(import_root)
+    if output.exists():
+        # Never replace an existing packet: it may contain student annotations.
+        return {"state": "already_created", "packet": str(output), "sidecar": str(sidecar), "gate": gate}
+    if not gate["ready"]:
+        return {"state": "waiting_for_import", "gate": gate}
+    try:
+        selected, reason = select_sample_math_homework(import_root)
+    except sqlite3.Error as exc:
+        return {"state": "waiting_for_manifest_read", "reason": f"manifest read will retry: {type(exc).__name__}: {exc}", "gate": gate}
+    if not selected:
+        pending = {"state": "pending_match", "sample": True, "subject": "Mathematics", "kind": "backlog",
+                   "reason": reason, "gate": gate}
+        save_atomic(status_path, json.dumps(pending, indent=2, ensure_ascii=False).encode())
+        return pending
+    if sidecar.exists():
+        return {"state": "pending_repair", "reason": "Sample sidecar exists without a packet; preserving it without overwrite.", "gate": gate}
+    rendered = render_sample_math_packet(selected, output)
+    payload = rendered.pop("pdf_bytes")
+    rendered.update({"state": "created", "packet": str(output), "sidecar": str(sidecar), "gate": gate})
+    # Neither write replaces an existing file. A collision is treated as a
+    # preserved artifact, not permission to overwrite a student's annotation.
+    if not save_new_atomic(output, payload):
+        return {"state": "already_created", "packet": str(output), "sidecar": str(sidecar), "gate": gate}
+    if not save_new_atomic(sidecar, json.dumps(rendered, indent=2, ensure_ascii=False).encode()):
+        return {"state": "pending_repair", "reason": "Packet was created but sidecar already exists; neither file was overwritten.", "packet": str(output), "gate": gate}
+    # Validate paths and page ranges after publication.
+    with pymupdf.open(output) as verify:
+        if verify.page_count != rendered["packet_pages"] or any(not Path(entry["original_path"]).is_file() for entry in rendered["sources"]):
+            raise ValueError("Published sample failed source/path verification")
+    save_atomic(status_path, json.dumps({"state": "created", "packet": str(output), "sidecar": str(sidecar), "gate": gate}, indent=2).encode())
+    return rendered
 
 
 def render_packet(items: list[Item], attached: dict[str,list[Item]], day: date, output: Path) -> dict:

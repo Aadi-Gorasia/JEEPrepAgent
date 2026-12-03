@@ -7,7 +7,8 @@ from datetime import date, datetime, timedelta, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from study_workflow import DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, checked_day, make_day, sunday_report, workflow_location
+from study_workflow import (DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, checked_day, make_day,
+                            sample_math_packet, sunday_report, workflow_location)
 
 IST=ZoneInfo("Asia/Kolkata")
 
@@ -17,6 +18,12 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
     now=now.astimezone(IST)
     workflow=workflow_location(workflow_root)
     actions=[]
+    # This is independent from daily planning: it reads the collector's WAL
+    # manifest and waits for a full four-chat reconciliation before creating a
+    # one-time sample. It never starts or interrupts the collector.
+    sample = sample_math_packet(import_root, workflow)
+    if sample["state"] in ("created", "pending_match", "pending_repair"):
+        actions.append({"sample": sample["state"]})
     if (not_before is None or now.date() >= not_before) and now.time()>=time(2):
         plan=make_day(import_root,now.date(),workflow_root=workflow)
         actions.append({"plan":now.date().isoformat(),"tasks":len(plan["tasks"])})
@@ -45,7 +52,7 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
         if not target.exists() or target.stat().st_mtime<fresh:
             summary=sunday_report(import_root,yesterday,workflow)
             actions.append({"weekly":yesterday.isoformat(),"days":summary["days_with_reports"]})
-    return {"at":now.isoformat(),"actions":actions}
+    return {"at":now.isoformat(),"actions":actions,"sample":sample}
 
 
 if __name__=="__main__":

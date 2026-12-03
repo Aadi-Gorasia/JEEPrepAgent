@@ -9,10 +9,42 @@ from unittest.mock import patch
 import pymupdf
 
 from agent_service import tick
-from study_workflow import Item, checked_day, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sunday_report
+from study_workflow import Item, baseline_reconciliation, checked_day, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sample_math_packet, sunday_report
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_sample_waits_for_all_chats_then_links_explicit_two_sheets_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "BT Telegram Import"; root.mkdir()
+            workflow = Path(tmp) / "Workflow"
+            db = sqlite3.connect(root / "manifest.sqlite3")
+            db.execute("CREATE TABLE messages(chat_id INTEGER,message_id INTEGER,chat_role TEXT,sent_at TEXT,text TEXT,source_name TEXT,destination TEXT,status TEXT)")
+            paths = []
+            for number, name in ((17, "AM GM inequality level 1.pdf"), (18, "AM GM Level 1+ level 2.pdf")):
+                source = root / name
+                pdf = pymupdf.open(); pdf.new_page().insert_text((40, 60), "Find the minimum value of x + 1/x")
+                source.write_bytes(pdf.tobytes()); pdf.close(); paths.append(source)
+                db.execute("INSERT INTO messages VALUES (1,?,'older_1','2026-05-25T13:43:00+05:30','',?,?, 'downloaded')", (number, name, str(source)))
+            db.execute("INSERT INTO messages VALUES (1,19,'older_1','2026-05-25T13:43:30+05:30',?,NULL,NULL,'text_homework')", ("Maths HW, solve above two sheets before next class, first solve level 1 and then level1+2",))
+            db.commit()
+            with patch("study_workflow.BASELINE_CHAT_COUNTS", {"older_1": 4}):
+                self.assertFalse(baseline_reconciliation(root)["ready"])
+                self.assertEqual(sample_math_packet(root, workflow)["state"], "waiting_for_import")
+            with patch("study_workflow.BASELINE_CHAT_COUNTS", {"older_1": 3}):
+                created = sample_math_packet(root, workflow)
+                self.assertEqual(created["state"], "created")
+                self.assertEqual([s["message_id"] for s in created["sources"]], [17, 18])
+                self.assertTrue(all(s["assignment_id"] == "1:19" for s in created["sources"]))
+                packet = Path(created["packet"])
+                with pymupdf.open(packet) as pdf:
+                    self.assertEqual(pdf.page_count, 3)
+                    self.assertIn("Maths HW", pdf[0].get_text())
+                original = packet.read_bytes()
+                self.assertEqual(sample_math_packet(root, workflow)["state"], "already_created")
+                self.assertEqual(packet.read_bytes(), original)
+                self.assertTrue(all(p.is_file() for p in paths))
+            db.close()
+
     def test_nearby_topic_pdf_only_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"Fluids DPP.pdf"; p.write_bytes(b"dummy")

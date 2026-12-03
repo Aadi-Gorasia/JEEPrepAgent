@@ -47,6 +47,10 @@ answer keys are deliberately excluded from Git.
 `Study/JEE Prep` is a normal local directory, not an iCloud-synced archive.
 The workflow folder above is the intentionally limited iCloud surface.
 
+### Sample Mathematics packet
+
+After all four Telegram histories have reconciled and no message is marked failed, the 15-minute workflow job creates a one-time backlog example at `JEE Prep Workflow/Sample Packets/Mathematics/Sample Math Homework.pdf`. Its adjacent JSON records the assignment message, original source paths, hashes and page ranges. The sample is separate from dated homework and does not use up the daily backlog allowance. Existing sample PDFs are never overwritten. `Sample Math Homework.status.json` reports a pending match if no trustworthy assignment-to-PDF link is available.
+
 ## Components
 
 - `telegram_access.py` — one-time local Telegram authentication, chat binding,
