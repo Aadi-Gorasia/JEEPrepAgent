@@ -3,7 +3,7 @@
 import argparse
 import json
 import shutil
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -12,11 +12,12 @@ from study_workflow import DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, checked_day, make
 IST=ZoneInfo("Asia/Kolkata")
 
 
-def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow_root: Path | None=None) -> dict:
+def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow_root: Path | None=None,
+         not_before: date | None=None) -> dict:
     now=now.astimezone(IST)
     workflow=workflow_location(workflow_root)
     actions=[]
-    if now.time()>=time(2):
+    if (not_before is None or now.date() >= not_before) and now.time()>=time(2):
         plan=make_day(import_root,now.date(),workflow_root=workflow)
         actions.append({"plan":now.date().isoformat(),"tasks":len(plan["tasks"])})
     yesterday=now.date()-timedelta(days=1)
@@ -51,6 +52,8 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--import-root",type=Path,default=DEFAULT_ROOT)
     p.add_argument("--workflow-root",type=Path,default=ICLOUD_WORKFLOW_ROOT)
+    p.add_argument("--not-before-date",type=date.fromisoformat,default=None,
+                   help="Do not generate a packet before this IST date.")
     p.add_argument("--model",default="gemma4:12b-mlx")
     args=p.parse_args()
-    print(json.dumps(tick(args.import_root,datetime.now(IST),args.model,args.workflow_root),indent=2))
+    print(json.dumps(tick(args.import_root,datetime.now(IST),args.model,args.workflow_root,args.not_before_date),indent=2))

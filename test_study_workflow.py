@@ -88,6 +88,18 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result["actions"][0]["plan"],"2026-12-05")
             self.assertTrue((workflow/"Today’s Work"/"2026-12-05"/"Homework Packet.pdf").exists())
 
+    def test_tick_is_armed_but_noops_before_first_packet_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"BT Telegram Import"; root.mkdir()
+            db=sqlite3.connect(root/"manifest.sqlite3")
+            db.execute("CREATE TABLE messages(chat_id INTEGER,message_id INTEGER,sent_at TEXT,text TEXT,source_name TEXT,destination TEXT,status TEXT)")
+            db.commit(); db.close()
+            workflow=Path(tmp)/"Workflow"
+            now=datetime.fromisoformat("2026-12-03T21:30:00+05:30")
+            result=tick(root,now,workflow_root=workflow,not_before=date(2026,12,4))
+            self.assertEqual(result["actions"],[])
+            self.assertFalse((workflow/"Today’s Work").exists())
+
 
 if __name__=="__main__":
     unittest.main()

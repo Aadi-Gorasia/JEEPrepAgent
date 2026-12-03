@@ -55,3 +55,12 @@ must never be copied into iCloud or Git. `vision-self-test` performs a
 controlled local image-input check before handwriting review is enabled; model
 feedback remains provisional and cannot label work correct without a linked,
 matching answer-key page.
+
+## Local scheduler
+
+The user LaunchAgent `com.aadigorasia.jeeprepagent.workflow` runs
+`agent_service.py` every 15 minutes. It is armed to prepare the first packet at
+02:00 Asia/Kolkata on 2026-12-04 and records normal output in
+`~/Library/Logs/JEEPrepAgent/agent-service.log`. If a completed packet is
+present but the local model is unavailable, the tick records `check_pending`
+and retries on the next interval; it does not report a completed review.
