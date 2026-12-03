@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from telegram_collector import (
-    categorize, checkpoint, database, date_bucket, record, safe_name,
+    categorize, checkpoint, configured_chats, database, date_bucket, record, safe_name,
     status_summary, text_homework_path, write_text_homework,
 )
 
@@ -54,6 +54,17 @@ class CollectorTests(unittest.TestCase):
             record(db, 2, message, "active", "protected")
             self.assertEqual(status_summary(db), {"protected": 1})
             db.close()
+
+    def test_expanded_collector_chat_config_is_preferred(self):
+        config = {
+            "groups": {"old": {"id": 1}},
+            "import_chats": {"active": {"id": 2}, "active_chat": {"id": 3}},
+        }
+        self.assertEqual(set(configured_chats(config)), {"active", "active_chat"})
+
+    def test_collector_chat_config_rejects_duplicate_ids(self):
+        with self.assertRaises(SystemExit):
+            configured_chats({"import_chats": {"a": {"id": 1}, "b": {"id": 1}}})
 
 
 if __name__ == "__main__":

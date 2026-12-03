@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from telegram_access import SESSION_PATH, TARGETS, load_config
+from telegram_access import SESSION_PATH, load_config, normalized
 
 DEFAULT_ROOT = Path.home() / "Study" / "JEE Prep" / "BT Telegram Import"
 CUTOFF = datetime(2026, 12, 4, tzinfo=ZoneInfo("Asia/Kolkata"))
@@ -168,6 +168,72 @@ def status_summary(db):
     ).fetchall())
 
 
+def configured_chats(config):
+    """Prefer the collector's expanded stable-ID list over interactive bindings."""
+    chats = config.get("import_chats") or config.get("groups", {})
+    if not chats:
+        raise SystemExit("Bind at least one Telegram chat before collecting.")
+    ids = [entry.get("id") for entry in chats.values()]
+    if any(not isinstance(chat_id, int) for chat_id in ids) or len(ids) != len(set(ids)):
+        raise SystemExit("Collector chat IDs must be present and distinct.")
+    return chats
+
+
+def is_pdf(message):
+    if not message.file:
+        return False
+    name = message.file.name or ""
+    extension = message.file.ext or ""
+    return name.lower().endswith(".pdf") or extension.lower() == ".pdf"
+
+
+async def discover(args):
+    """Report every accessible C28 BT chat before changing any local bindings."""
+    from telethon import TelegramClient
+
+    config = load_config()
+    client = TelegramClient(str(SESSION_PATH), config["api_id"], config["api_hash"])
+    await client.connect()
+    if not await client.is_user_authorized():
+        await client.disconnect()
+        raise SystemExit("Telegram session expired. Run telegram_access.py auth again.")
+    try:
+        candidates = []
+        async for dialog in client.iter_dialogs():
+            if not (dialog.is_group or dialog.is_channel):
+                continue
+            if "c28 aundh afternoon wizards" not in normalized(dialog.name):
+                continue
+            total = pdfs = 0
+            oldest = latest = None
+            async for message in client.iter_messages(dialog.entity, reverse=True):
+                total += 1
+                pdfs += int(is_pdf(message))
+                oldest = oldest or message.date
+                latest = message.date
+            candidates.append({
+                "id": dialog.id,
+                "title": dialog.name,
+                "kind": "channel" if dialog.is_channel else "group",
+                "accessible_messages": total,
+                "pdfs": pdfs,
+                "oldest": oldest.isoformat() if oldest else None,
+                "latest": latest.isoformat() if latest else None,
+            })
+        bindings = []
+        for role, entry in config.get("groups", {}).items():
+            entity = await client.get_entity(entry["id"])
+            bindings.append({
+                "role": role,
+                "id": entry["id"],
+                "title_at_binding": entry.get("title_at_binding"),
+                "current_title": getattr(entity, "title", None),
+            })
+        return {"candidates": candidates, "current_bindings": bindings}
+    finally:
+        await client.disconnect()
+
+
 async def collect(args):
     try:
         from telethon import TelegramClient, errors
@@ -175,9 +241,7 @@ async def collect(args):
         raise SystemExit("Install requirements in the repository virtual environment first.") from exc
 
     config = load_config()
-    groups = config.get("groups", {})
-    if set(groups) != set(TARGETS):
-        raise SystemExit("Bind and probe all three chats before collecting.")
+    groups = configured_chats(config)
     root = args.output.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     db = database(root / "manifest.sqlite3")
@@ -278,10 +342,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--limit", type=int, default=0, help="Messages per chat for a bounded first run; 0 means all.")
+    parser.add_argument("--discover", action="store_true", help="Report accessible C28 BT dialogs without downloading.")
     args = parser.parse_args()
     if args.limit < 0:
         parser.error("--limit must be nonnegative")
-    print(json.dumps(asyncio.run(collect(args)), indent=2))
+    operation = discover(args) if args.discover else collect(args)
+    print(json.dumps(asyncio.run(operation), indent=2))
 
 
 if __name__ == "__main__":
