@@ -115,8 +115,8 @@ def pdf_sample(path):
     if path.suffix.lower() != ".pdf":
         return ""
     try:
-        import fitz
-        with fitz.open(path) as document:
+        import pymupdf
+        with pymupdf.open(path) as document:
             return "\n".join(document[index].get_text() for index in range(min(3, len(document))))[:8000]
     except Exception:
         # Scanned PDFs and malformed documents stay in Review when uncertain.
