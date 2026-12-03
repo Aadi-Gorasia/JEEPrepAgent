@@ -1,20 +1,73 @@
-# JEE study agent — Telegram bootstrap
+# JEEPrepAgent
 
-This is the first local component of the study agent. It authenticates a Telegram
-user session, binds the three BT groups by their stable chat IDs, and checks
-read access. It does not yet import messages, download files, or schedule work.
+JEEPrepAgent is a private, local-first JEE study workflow. It collects
+coursework from the student's already-authorized BT Telegram chats, preserves
+the original material and its provenance locally, and turns new homework into
+a small daily iPad-ready packet. It does **not** send Telegram messages, share
+study files, or upload the archive to a third party.
 
-The source folder contains no Telegram credentials. The API hash and reusable
-session are stored only in `~/Library/Application Support/JEEStudyAgent/` with
-private file permissions. Do not put that folder in iCloud, Git, or a chat.
+This repository contains automation code only. Telegram credentials, Telethon
+sessions, imported coursework, generated packets, completed work, reports, and
+answer keys are deliberately excluded from Git.
 
-## Setup on this Mac
+## What it does
 
-Create your application at https://my.telegram.org/apps using your own Telegram
-account. Keep the resulting API ID and API hash on your screen. Then run:
+1. **Imports coursework locally.** `telegram_collector.py` reads configured BT
+   chats by stable IDs, downloads relevant material, retains captions and
+   text-only homework, extracts PDF text where practical, classifies material
+   as homework, lecture notes, solutions, tests, admin, or Review, and records
+   message-level provenance in a resumable SQLite manifest.
+2. **Keeps the source archive intact.** The archive lives at
+   `/Users/aadigorasia/Study/JEE Prep/BT Telegram Import`. Checkpoints make
+   historical import and later catch-up idempotent; hashes prevent repeated
+   copies from being counted as unique PDFs. Protected, skipped, duplicate, and
+   failed records remain visible in the manifest.
+3. **Prepares daily work.** `study_workflow.py` selects bounded homework and
+   related local material, then creates `Homework Packet.pdf` at 02:00
+   Asia/Kolkata. Work dated before 2026-12-04 is bounded backlog; newer work
+   has priority. Packet creation is idempotent and never alters originals.
+4. **Supports an iPad loop.** Only the current packet, its empty `Done` folder,
+   and report cards live in iCloud Drive. The student annotates the packet on
+   iPad and saves the completed copy as `Done/Homework Packet.pdf`.
+5. **Reviews cautiously.** A local Ollama vision model may transcribe added
+   handwriting and describe legibility. Correct/incorrect/partial verdicts
+   require an explicit source-page to exact answer-key-page mapping (or
+   verified matching question IDs). Without that evidence, the result is
+   always `uncertain`.
+
+## Storage and privacy boundaries
+
+| Location | Contents | Policy |
+| --- | --- | --- |
+| `/Users/aadigorasia/Study/JEE Prep/BT Telegram Import` | Full Telegram archive, manifest, checkpoints, provenance | Local-only; never iCloud or Git |
+| `~/Library/Application Support/JEEStudyAgent/` | Telegram API configuration and session | Private permissions; never iCloud or Git |
+| `~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/` | Daily packet, empty `Done` folder, completed packet, report cards | iPad-facing workflow only; no source archive, secrets, or bulk downloads |
+| This repository | Source and tests | Code only; safe to push publicly |
+
+`Study/JEE Prep` is a normal local directory, not an iCloud-synced archive.
+The workflow folder above is the intentionally limited iCloud surface.
+
+## Components
+
+- `telegram_access.py` — one-time local Telegram authentication, chat binding,
+  and read-access probe.
+- `telegram_collector.py` — full historical import, incremental catch-up,
+  classification, provenance, and deduplication.
+- `collector_service.py` — launchd-safe incremental collector entry point.
+- `study_workflow.py` — packet generation, cautious review, and Sunday reports.
+- `agent_service.py` — lightweight 15-minute workflow scheduler entry point.
+- `test_*.py` — synthetic tests; no Telegram access or model inference needed.
+
+## Telegram scope
+
+The private configuration binds the four accessible C28 Aundh Afternoon
+Wizards BT dialogs by stable numeric IDs, rather than by mutable titles. The
+collector only reads those configured chats. It never posts, reacts, edits, or
+otherwise changes Telegram content.
+
+To bootstrap a new local session (do not put credentials in this repository):
 
 ```sh
-cd '/Users/aadigorasia/Projects/Code/JEEPrepAgent'
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python telegram_access.py auth
@@ -22,93 +75,100 @@ python3 -m venv .venv
 .venv/bin/python telegram_access.py probe
 ```
 
-Enter the API ID/hash, login code, and optional two-step password only into the
-local prompts. If a title has changed or is duplicated, `bind` asks you to pick
-the group and confirms all three IDs before saving. The program only reads
-Telegram; it does not send messages or modify groups.
+The API ID, API hash, sign-in code, and optional two-step password are entered
+only in local prompts.
 
-## Bound groups
+## Daily workflow
 
-- Active: C28 Aundh Afternoon Wizards (3:30 pm to 7 pm) (New Small bldg, Shambhu Vihar Room 3)
-- Older: C28 Aundh Afternoon Wizards (New Small bldg, Shambhu Vihar Room 3)
-- Older: C28 Aundh Afternoon Wizards (3:30 pm to 7 pm)(Till 23rd Aug)
+At 02:00 IST, the scheduler prepares an idempotent packet in:
 
-## Collection and workflow
+```text
+~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/
+  Today’s Work/<YYYY-MM-DD>/
+    Homework Packet.pdf       # original; preserved
+    Done/                     # initially empty
+```
 
-`telegram_collector.py` reads configured stable chat IDs, resumes from
-per-chat SQLite checkpoints, records provenance, and stores the complete local
-import in `/Users/aadigorasia/Study/JEE Prep/BT Telegram Import`. It keeps
-duplicates, protected media, skipped media, and failures explicit in its
-manifest; it never sends Telegram messages.
+On iPad, annotate the packet and save the result exactly as:
 
-`study_workflow.py` builds idempotent daily homework packets at 02:00 IST,
-keeps a bounded pre-2026-12-04 backlog, and makes report cards only when there
-is explicit answer-key evidence. The local originals and manifest stay in the
-archive. Only these workflow-facing artifacts use iCloud Drive so they can be
-opened on an iPad:
+```text
+Today’s Work/<YYYY-MM-DD>/Done/Homework Packet.pdf
+```
 
-- `~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/Today’s Work`
-- `~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/Report Card`
+The original `Homework Packet.pdf` must remain in place. Completed work is
+reviewed on a later lightweight scheduler tick. Sunday summaries identify
+completed, missing, pending, and uncertain work; they do not invent grades.
 
-The collector, configuration, Telegram session, source PDFs, and bulk archive
-must never be copied into iCloud or Git. `vision-self-test` performs a
-controlled local image-input check before handwriting review is enabled; model
-feedback remains provisional and cannot label work correct without a linked,
-matching answer-key page.
+## Scheduling and reliability
 
-On an iPad, annotate the daily `Homework Packet.pdf` in `Today’s Work/<date>`
-and save the completed copy exactly as `Done/Homework Packet.pdf` beside it.
-The original packet is preserved unchanged.
+Two per-user launchd agents are installed on this Mac:
 
-## Local scheduler
+| Agent | Schedule | Responsibility |
+| --- | --- | --- |
+| `com.aadigorasia.jeeprepagent.collector` | Every 15 minutes, plus 01:45 IST | Incremental Telegram catch-up before daily planning and after wake/evening posts |
+| `com.aadigorasia.jeeprepagent.workflow` | Every 15 minutes; planning occurs at 02:00 IST | Packet creation, completed-packet detection, and Sunday reporting |
 
-The user LaunchAgent `com.aadigorasia.jeeprepagent.workflow` runs
-`agent_service.py` every 15 minutes. It is armed to prepare the first packet at
-02:00 Asia/Kolkata on 2026-12-04 and records normal output in
-`~/Library/Logs/JEEPrepAgent/agent-service.log`. If a completed packet is
-present but the local model is unavailable, the tick records `check_pending`
-and retries on the next interval; it does not report a completed review.
+The collector has a non-blocking import lock. If a full import is running, or
+the Telethon session database is already locked, it logs JSON with
+`"status": "busy"`, exits successfully, and retries at the next interval. It
+therefore does not overlap the long-running importer or open a second Telegram
+session. Logs are readable at:
 
-`com.aadigorasia.jeeprepagent.collector` is a separate 15-minute incremental
-collector job, with an additional 01:45 IST trigger before packet planning.
-It runs before new work is planned and catches up after wake. The collector
-uses a non-blocking import lock and handles a locked Telethon session by
-logging a JSON `status: busy` result, then retrying at the next interval. It
-never overlaps the full import or opens a second Telegram session.
+```text
+~/Library/Logs/JEEPrepAgent/collector-service.log
+~/Library/Logs/JEEPrepAgent/collector-service.error.log
+~/Library/Logs/JEEPrepAgent/agent-service.log
+~/Library/Logs/JEEPrepAgent/agent-service.error.log
+```
 
-## Ollama readiness
+## Local review runtime
 
-The official Homebrew `ollama` user service provides the local runtime and
-must listen only on `127.0.0.1:11434`. Its readiness checks are metadata-only:
+The optional local runtime is the Homebrew Ollama service, bound only to
+`127.0.0.1:11434`. `gemma4:12b-mlx` reports a vision capability through
+`/api/show`, but that only confirms runtime metadata—not handwriting accuracy.
+Heavy vision work is deferred while Telegram import is active. If the runtime
+is unavailable, completed work is recorded as `check_pending` and retried
+visibly; it is never represented as a completed review.
+
+Run the controlled vision check only while collection is idle:
 
 ```sh
 brew services start ollama
-curl http://127.0.0.1:11434/api/show -d '{"model":"gemma4:12b-mlx"}'
+.venv/bin/python study_workflow.py vision-self-test
 ```
 
-`gemma4:12b-mlx` currently reports the `vision` capability through that API.
-This establishes runtime availability, not handwriting accuracy. Run
-`study_workflow.py vision-self-test` only when collection is idle; even then,
-handwriting feedback remains provisional and requires explicit answer-key
-evidence before it can receive a correctness label.
+Even after that check, keyless pages receive observation only, not grading.
 
-For grading, `answer_keys.json` must map every packet source page to the exact
-key page; a source-ID-to-PDF-path mapping is rejected. For example:
+## Answer-key evidence
+
+`answer_keys.json` must explicitly associate each source page with the exact
+answer-key page. Path-only or whole-PDF mappings are rejected because a PDF can
+be reordered or contain unrelated questions.
 
 ```json
 {
   "-100123:45": {
     "pages": {
       "1": {"key_path": "/local/keys.pdf", "key_page": 7},
-      "2": {"key_path": "/local/keys.pdf", "key_page": 3,
-             "source_question_id": "Q12", "key_question_id": "Q12"}
+      "2": {
+        "key_path": "/local/keys.pdf",
+        "key_page": 3,
+        "source_question_id": "Q12",
+        "key_question_id": "Q12"
+      }
     }
   }
 }
 ```
 
-Without an explicit page mapping (or matching verified question identifiers),
-the page is recorded as `uncertain` and cannot receive a correctness label.
-When the local model is available, it may still transcribe the newly added
-handwriting and describe legibility/what appears attempted; this keyless
-observation is kept separate from grading in the daily JSON and PDF report.
+Absent explicit evidence, the system may record a handwriting transcription
+and legibility observation, but assessment remains `uncertain`.
+
+## Development
+
+```sh
+.venv/bin/python -m unittest -v
+```
+
+Tests use synthetic data and do not download coursework, contact Telegram, or
+load the local vision model.
