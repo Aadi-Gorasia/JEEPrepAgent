@@ -1,0 +1,56 @@
+"""Idempotent local scheduler entry point for launchd (run every 15 minutes)."""
+
+import argparse
+import json
+import shutil
+from datetime import datetime, timedelta, time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from study_workflow import DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, checked_day, make_day, sunday_report, workflow_location
+
+IST=ZoneInfo("Asia/Kolkata")
+
+
+def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow_root: Path | None=None) -> dict:
+    now=now.astimezone(IST)
+    workflow=workflow_location(workflow_root)
+    actions=[]
+    if now.time()>=time(2):
+        plan=make_day(import_root,now.date(),workflow_root=workflow)
+        actions.append({"plan":now.date().isoformat(),"tasks":len(plan["tasks"])})
+    yesterday=now.date()-timedelta(days=1)
+    day_root=workflow / "Today’s Work" / yesterday.isoformat()
+    packet=day_root / "Homework Packet.pdf"
+    completed=day_root / "Done" / "Homework Packet.pdf"
+    report=workflow / "Report Card" / "Daily" / f"{yesterday.isoformat()}.json"
+    if packet.is_file() and not completed.is_file():
+        carry=workflow / "Working" / yesterday.isoformat() / "Homework Packet.pdf"
+        if not carry.exists():
+            carry.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(packet,carry)
+            actions.append({"carried_forward":str(carry)})
+    if completed.is_file() and (not report.exists() or completed.stat().st_mtime>report.stat().st_mtime):
+        try:
+            reviewed=checked_day(import_root,yesterday,model,"http://127.0.0.1:11434",workflow)
+            actions.append({"checked":yesterday.isoformat(),"pages":len(reviewed["results"])})
+        except (RuntimeError,OSError,ValueError) as exc:
+            actions.append({"check_pending":str(exc)})
+    # Monday after midnight: all of Sunday is now available for weekly summary.
+    if now.weekday()==0:
+        target=workflow / "Report Card" / "Weekly" / f"{yesterday.isoformat()}.json"
+        daily=workflow / "Report Card" / "Daily"
+        fresh=max((p.stat().st_mtime for p in daily.glob("*.json") if p.stem>=str(yesterday-timedelta(days=6)) and p.stem<=str(yesterday)),default=0)
+        if not target.exists() or target.stat().st_mtime<fresh:
+            summary=sunday_report(import_root,yesterday,workflow)
+            actions.append({"weekly":yesterday.isoformat(),"days":summary["days_with_reports"]})
+    return {"at":now.isoformat(),"actions":actions}
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--import-root",type=Path,default=DEFAULT_ROOT)
+    p.add_argument("--workflow-root",type=Path,default=ICLOUD_WORKFLOW_ROOT)
+    p.add_argument("--model",default="gemma4:12b-mlx")
+    args=p.parse_args()
+    print(json.dumps(tick(args.import_root,datetime.now(IST),args.model,args.workflow_root),indent=2))

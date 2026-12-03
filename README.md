@@ -33,7 +33,25 @@ Telegram; it does not send messages or modify groups.
 - Older: C28 Aundh Afternoon Wizards (New Small bldg, Shambhu Vihar Room 3)
 - Older: C28 Aundh Afternoon Wizards (3:30 pm to 7 pm)(Till 23rd Aug)
 
-The older groups' material dated before 2026-12-04 will enter the backlog
-when the collection and planning components are added. The existing 7 GB
-`/Users/aadigorasia/Study/JEE Prep` archive is a separate optional practice
-source, not a folder to reorganize or automatically assign in full.
+## Collection and workflow
+
+`telegram_collector.py` reads configured stable chat IDs, resumes from
+per-chat SQLite checkpoints, records provenance, and stores the complete local
+import in `/Users/aadigorasia/Study/JEE Prep/BT Telegram Import`. It keeps
+duplicates, protected media, skipped media, and failures explicit in its
+manifest; it never sends Telegram messages.
+
+`study_workflow.py` builds idempotent daily homework packets at 02:00 IST,
+keeps a bounded pre-2026-12-04 backlog, and makes report cards only when there
+is explicit answer-key evidence. The local originals and manifest stay in the
+archive. Only these workflow-facing artifacts use iCloud Drive so they can be
+opened on an iPad:
+
+- `~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/Today’s Work`
+- `~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/Report Card`
+
+The collector, configuration, Telegram session, source PDFs, and bulk archive
+must never be copied into iCloud or Git. `vision-self-test` performs a
+controlled local image-input check before handwriting review is enabled; model
+feedback remains provisional and cannot label work correct without a linked,
+matching answer-key page.

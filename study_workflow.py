@@ -1,0 +1,392 @@
+"""Local, conservative daily JEE homework packets and evidence-based reports.
+
+This module reads the Telegram collector manifest without changing it. Packets,
+user work, and reports live beside the import, so the original files survive.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import re
+import sqlite3
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pymupdf
+
+from telegram_collector import DEFAULT_ROOT
+
+IST = ZoneInfo("Asia/Kolkata")
+ICLOUD_WORKFLOW_ROOT = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "JEE Prep Workflow"
+SUBJECTS = ("Physics", "Chemistry", "Mathematics")
+HW = re.compile(r"\b(hw|home\s*work|dpp|assignment|exercise|intext|questions?\s*(?:to\s*be\s*)?solved)\b", re.I)
+KEY = re.compile(r"\b(solution|answer\s*key|soln|solns)\b", re.I)
+STOP = {"homework", "dpp", "module", "pdf", "from", "complete", "lecture", "notes", "exercise", "intext", "questions", "question", "all", "the", "and", "for", "with", "chapter", "subjective", "objective", "physics", "chemistry", "maths", "mathematics"}
+ROOT_NAME = "Study Workflow"
+
+
+@dataclass(frozen=True)
+class Item:
+    chat_id: int
+    message_id: int
+    sent: datetime
+    text: str
+    source_name: str
+    path: Path | None
+    status: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.chat_id}:{self.message_id}"
+
+
+def items_from_manifest(import_root: Path) -> list[Item]:
+    db = sqlite3.connect(f"file:{import_root / 'manifest.sqlite3'}?mode=ro", uri=True)
+    try:
+        rows = db.execute("SELECT chat_id,message_id,sent_at,text,source_name,destination,status FROM messages WHERE status IN ('downloaded','duplicate','text_homework') ORDER BY sent_at,message_id").fetchall()
+    finally:
+        db.close()
+    return [Item(int(a), int(b), datetime.fromisoformat(c).astimezone(IST), d or "", e or "", Path(f) if f else None, g) for a,b,c,d,e,f,g in rows]
+
+
+def workflow_location(workflow_root: Path | None = None) -> Path:
+    """Workflow artifacts sync through iCloud; originals and manifest remain local."""
+    return (workflow_root or ICLOUD_WORKFLOW_ROOT).expanduser().resolve()
+
+
+def subject_of(item: Item) -> str | None:
+    blob = (item.text + " " + item.source_name + " " + (str(item.path) if item.path else "")).lower()
+    hits = [name for name, forms in {"Physics": ("physics", "phy", "fluid", "elasticity"), "Chemistry": ("chemistry", "chem", "iupac", "equilibrium"), "Mathematics": ("maths", "mathematics", "pnc", "quadratic", "sequence")}.items() if any(re.search(r"\b" + re.escape(f) + r"\b", blob) for f in forms)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def is_task(item: Item) -> bool:
+    if item.status == "text_homework":
+        return True
+    if not item.path or item.path.suffix.lower() != ".pdf":
+        return False
+    return bool(HW.search(item.text + " " + item.source_name)) and not KEY.search(item.source_name)
+
+
+def tokens(value: str) -> set[str]:
+    return {x for x in re.findall(r"[a-z]{3,}", value.lower()) if x not in STOP}
+
+
+def related_pdfs(task: Item, available: list[Item]) -> list[Item]:
+    """Only attach a nearby PDF with a distinctive name/topic or direct reply.
+
+    Filename guesses are deliberately conservative; unresolved references stay
+    visible in the packet so the student does not get the wrong chapter.
+    """
+    topic = tokens(task.text)
+    same_subject = subject_of(task)
+    found = []
+    for candidate in available:
+        if candidate.key == task.key or not candidate.path or candidate.path.suffix.lower() != ".pdf":
+            continue
+        if not candidate.path.is_file() or KEY.search(candidate.source_name):
+            continue
+        if same_subject and subject_of(candidate) not in (same_subject, None):
+            continue
+        delta = abs((candidate.sent - task.sent).total_seconds())
+        shared = topic & tokens(candidate.source_name + " " + candidate.text)
+        if delta <= 3600 and (len(shared) >= 1 or (same_subject and len(topic) == 0 and delta <= 300)):
+            found.append(candidate)
+    return sorted(found, key=lambda x: (abs((x.sent-task.sent).total_seconds()), x.key))[:3]
+
+
+def resolved_tasks(items: list[Item], day: date, backlog_limit: int = 1) -> tuple[list[Item], list[Item], dict[str,list[Item]]]:
+    """Select new homework plus one older task on a light day.
+
+    The Dec 4 cutoff is based on the *assigned* date, never PDF file mtime.
+    A daily plan at 02:00 includes the prior calendar day's messages.
+    """
+    tasks = [x for x in items if is_task(x)]
+    today = [x for x in tasks if x.sent.date() == day - timedelta(days=1) and x.sent.date() >= date(2026,12,4)]
+    backlog = [x for x in tasks if x.sent.date() < date(2026,12,4)]
+    # Prefer the most recent backlog, which is likelier to match current topics.
+    selected_backlog = list(reversed(backlog))[:backlog_limit if len(today) < 4 else 0]
+    selected = today + selected_backlog
+    attached: dict[str,list[Item]] = {}
+    for task in selected:
+        attached[task.key] = [task] if task.path and task.path.suffix.lower() == ".pdf" and task.path.is_file() else related_pdfs(task, items)
+    return today, selected_backlog, attached
+
+
+def previously_planned(workflow_root: Path) -> set[str]:
+    used = set()
+    for file in (workflow_root / "Today’s Work").glob("*/Homework Packet.json"):
+        try:
+            used.update(entry["id"] for entry in json.loads(file.read_text())["tasks"])
+        except (OSError,ValueError,KeyError):
+            continue
+    return used
+
+
+def save_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def render_packet(items: list[Item], attached: dict[str,list[Item]], day: date, output: Path) -> dict:
+    source_ids: set[str] = set()
+    source_files: list[dict] = []
+    warnings: list[str] = []
+    packet = pymupdf.open()
+    page = packet.new_page()
+    title = f"JEE Homework | {day.isoformat()}"
+    y = 50
+    page.insert_text((48,y),title,fontsize=17)
+    y += 33
+    for number, item in enumerate(items, 1):
+        lines = [f"{number}. {subject_of(item) or 'Subject unclear'} | {item.sent:%d %b %H:%M} IST | {item.key}"]
+        lines += [line[:110] for line in (item.text or item.source_name).splitlines() if line.strip()][:9]
+        if not attached[item.key]:
+            lines.append("SOURCE NOT FOUND: use the original module/book; verify pages manually.")
+            warnings.append(item.key)
+        for line in lines:
+            for wrapped in [line[i:i+103] for i in range(0,len(line),103)] or [""]:
+                if y > 780:
+                    page = packet.new_page(); y = 45
+                page.insert_text((48,y),wrapped,fontsize=9)
+                y += 13
+        y += 11
+    if not items:
+        page.insert_text((48,100),"No new assignments found; check Telegram for late posts.",fontsize=11)
+    for task in items:
+        for source in attached[task.key]:
+            if source.key in source_ids:
+                continue
+            source_ids.add(source.key)
+            try:
+                with pymupdf.open(source.path) as original:
+                    if not original.is_pdf or original.needs_pass:
+                        raise ValueError("Not a readable PDF")
+                    start = packet.page_count
+                    packet.insert_pdf(original)
+                    source_files.append({"id":source.key,"path":str(source.path),"pages":[start+1,packet.page_count]})
+            except Exception as exc:
+                warnings.append(f"{source.key}: {type(exc).__name__}: {exc}")
+    manifest = {"day":day.isoformat(),"tasks":[{"id":t.key,"sent_at":t.sent.isoformat(),"text":t.text,"source_name":t.source_name,"original":str(t.path) if t.path else None,"attached":[s.key for s in attached[t.key]]} for t in items],"sources":source_files,"warnings":warnings,"packet_pages":packet.page_count}
+    save_atomic(output, packet.tobytes(garbage=3,deflate=True))
+    packet.close()
+    save_atomic(output.with_suffix(".json"), json.dumps(manifest,indent=2,ensure_ascii=False).encode())
+    return manifest
+
+
+def make_day(import_root: Path, day: date, backlog_limit: int = 1, workflow_root: Path | None = None) -> dict:
+    workflow_root = workflow_location(workflow_root)
+    work = workflow_root / "Today’s Work" / day.isoformat()
+    output = work / "Homework Packet.pdf"
+    if output.exists() and output.with_suffix(".json").exists():
+        return json.loads(output.with_suffix(".json").read_text())
+    all_items = items_from_manifest(import_root)
+    current, backlog, attached = resolved_tasks(all_items,day,backlog_limit)
+    used = previously_planned(workflow_root)
+    backlog = [entry for entry in reversed([x for x in all_items if is_task(x) and x.sent.date()<date(2026,12,4)]) if entry.key not in used][:backlog_limit if len(current)<4 else 0]
+    attached = {entry.key: ([entry] if entry.path and entry.path.suffix.lower()==".pdf" and entry.path.is_file() else related_pdfs(entry,all_items)) for entry in current+backlog}
+    result = render_packet(current+backlog,attached,day,output)
+    result["packet"] = str(output)
+    return result
+
+
+def model_available(base: str, model: str) -> tuple[bool,str]:
+    try:
+        with urllib.request.urlopen(base.rstrip("/")+"/api/show",data=json.dumps({"model":model}).encode(),timeout=8) as response:
+            info = json.load(response)
+        capabilities = info.get("capabilities",[])
+        if "vision" not in capabilities:
+            return False, f"{model} does not report vision capability: {capabilities}"
+        return True,"ready"
+    except (OSError,ValueError,urllib.error.HTTPError) as exc:
+        return False,f"Local model unavailable: {type(exc).__name__}: {exc}"
+
+
+def vision_self_test(base: str, model: str) -> tuple[bool, str]:
+    """Verify image input with a deterministic local sample, not model metadata."""
+    ready, reason = model_available(base, model)
+    if not ready:
+        return False, reason
+    document = pymupdf.open()
+    page = document.new_page(width=400, height=120)
+    page.insert_text((40, 70), "VISION-CHECK 314", fontsize=28)
+    image = page_png(page)
+    document.close()
+    payload = {
+        "model": model,
+        "stream": False,
+        "format": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+        "messages": [{"role": "user", "content": "Read the exact text in this image. Return JSON.", "images": [base64.b64encode(image).decode()]}],
+        "options": {"temperature": 0},
+    }
+    try:
+        request = urllib.request.Request(base.rstrip("/")+"/api/chat", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=300) as response:
+            result = json.load(response)
+        text = json.loads(result["message"]["content"]).get("text", "")
+        return ("VISION-CHECK 314" in text.upper(), f"controlled sample returned: {text!r}")
+    except (OSError, ValueError, KeyError, urllib.error.HTTPError) as exc:
+        return False, f"Vision self-test failed: {type(exc).__name__}: {exc}"
+
+
+def ollama_page(base: str, model: str, original: bytes, completed: bytes, key: bytes | None) -> dict:
+    schema={"type":"object","properties":{
+        "handwriting_legible":{"type":"boolean"},"answer_present":{"type":"boolean"},
+        "transcription":{"type":"string"},"assessment":{"type":"string","enum":["correct","incorrect","partial","uncertain"]},
+        "feedback":{"type":"string"},"evidence":{"type":"string"}},
+        "required":["handwriting_legible","answer_present","transcription","assessment","feedback","evidence"]}
+    prompt=("Images are in order: original homework page, completed page, then optional official answer key. "
+            "Read only handwriting ADDED to the completed page. Compare the exact question and the key when present. "
+            "If the answer is illegible, the page lacks a matching key, or the correspondence is unclear, assessment MUST be uncertain. "
+            "Do not invent a solution, a question number, or an answer. Give concise evidence and uncertainty. Return JSON.")
+    images=[base64.b64encode(x).decode() for x in [original,completed]+([key] if key else [])]
+    payload={"model":model,"stream":False,"format":schema,"options":{"temperature":0},
+             "messages":[{"role":"user","content":prompt,"images":images}]}
+    request=urllib.request.Request(base.rstrip("/")+"/api/chat",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"})
+    with urllib.request.urlopen(request,timeout=300) as response:
+        result=json.load(response)
+    return json.loads(result["message"]["content"])
+
+
+def page_png(page: pymupdf.Page) -> bytes:
+    # Approximately 150 dpi, enough for many annotations without huge requests.
+    return page.get_pixmap(matrix=pymupdf.Matrix(2,2),alpha=False).tobytes("png")
+
+
+def page_changed(first: pymupdf.Page, second: pymupdf.Page) -> bool:
+    return hashlib.sha256(page_png(first)).digest()!=hashlib.sha256(page_png(second)).digest()
+
+
+def checked_day(import_root: Path, day: date, model: str, base: str, workflow_root: Path | None = None) -> dict:
+    day_root=workflow_location(workflow_root) / "Today’s Work" / day.isoformat()
+    original_path=day_root / "Homework Packet.pdf"
+    completed_path=day_root / "Done" / "Homework Packet.pdf"
+    if not original_path.exists():
+        raise FileNotFoundError(f"Missing packet: {original_path}")
+    if not completed_path.exists():
+        raise FileNotFoundError(f"Place the annotated packet in: {completed_path}")
+    ready,reason=model_available(base,model)
+    if not ready:
+        raise RuntimeError(reason)
+    plan=json.loads(original_path.with_suffix(".json").read_text())
+    key_config=day_root / "answer_keys.json"
+    # Key paths must be explicitly associated with a source ID. Never guess.
+    answer_keys=json.loads(key_config.read_text()) if key_config.exists() else {}
+    results=[]
+    with pymupdf.open(original_path) as source, pymupdf.open(completed_path) as work:
+        if source.page_count!=work.page_count:
+            raise ValueError("Completed packet has a different page count; alignment cannot be trusted")
+        for i in range(source.page_count):
+            if not page_changed(source[i],work[i]):
+                results.append({"page":i+1,"assessment":"blank","feedback":"No visible change on this page."})
+                continue
+            mapping=next((x for x in plan["sources"] if x["pages"][0]<=i+1<=x["pages"][1]),None)
+            key_path=Path(answer_keys[mapping["id"]]) if mapping and mapping["id"] in answer_keys else None
+            key_image=None
+            if key_path and key_path.is_file():
+                with pymupdf.open(key_path) as key_doc:
+                    offset=i+1-mapping["pages"][0]
+                    if offset<key_doc.page_count:
+                        key_image=page_png(key_doc[offset])
+            original_img=page_png(source[i]); work_img=page_png(work[i])
+            try:
+                first=ollama_page(base,model,original_img,work_img,key_image)
+                second=ollama_page(base,model,original_img,work_img,key_image)
+                verdict=first.get("assessment","uncertain")
+                if (not key_image or not first.get("handwriting_legible") or
+                        not first.get("answer_present") or not first.get("evidence") or
+                        (first != second and first.get("assessment") != second.get("assessment"))):
+                    verdict="uncertain"
+                if verdict not in ("correct","incorrect","partial","uncertain"):
+                    verdict="uncertain"
+                results.append({"page":i+1,"assessment":verdict,"transcription":first.get("transcription",""),
+                                "feedback":first.get("feedback",""),"evidence":first.get("evidence",""),
+                                "key":str(key_path) if key_image else None,"second_pass_agreed":first.get("assessment")==second.get("assessment")})
+            except (OSError,ValueError,KeyError,TimeoutError) as exc:
+                results.append({"page":i+1,"assessment":"uncertain","feedback":f"Local checking failed: {type(exc).__name__}: {exc}"})
+    report={"day":day.isoformat(),"model":model,"input":str(completed_path),"source_sha256":hashlib.sha256(original_path.read_bytes()).hexdigest(),
+            "completed_sha256":hashlib.sha256(completed_path.read_bytes()).hexdigest(),"results":results,
+            "note":"A model's feedback is provisional. Only pages with an explicit matching key and agreeing passes receive a correctness label."}
+    report_path=workflow_location(workflow_root) / "Report Card" / "Daily" / f"{day.isoformat()}.json"
+    save_atomic(report_path,json.dumps(report,indent=2,ensure_ascii=False).encode())
+    render_report_pdf(report,report_path.with_suffix(".pdf"),f"Daily feedback | {day.isoformat()}")
+    return report
+
+
+def render_report_pdf(report: dict, output: Path, title: str) -> None:
+    doc=pymupdf.open(); page=doc.new_page(); y=55
+    page.insert_text((48,y),title,fontsize=17); y+=35
+    lines=[]
+    if "results" in report:
+        for result in report["results"]:
+            lines.extend([f"Page {result['page']}: {result['assessment']}",result.get("feedback","")])
+    else:
+        lines=report["lines"]
+    for line in lines:
+        for part in [line[i:i+100] for i in range(0,len(line),100)] or [""]:
+            if y>790:
+                page=doc.new_page(); y=50
+            page.insert_text((48,y),part,fontsize=10); y+=15
+        y+=7
+    save_atomic(output,doc.tobytes(garbage=3,deflate=True)); doc.close()
+
+
+def sunday_report(import_root: Path, sunday: date, workflow_root: Path | None = None) -> dict:
+    if sunday.weekday()!=6:
+        raise ValueError("Weekly report date must be Sunday")
+    root=workflow_location(workflow_root) / "Report Card"
+    days=[sunday-timedelta(days=n) for n in range(6,-1,-1)]
+    daily=[]
+    for day in days:
+        path=root / "Daily" / f"{day.isoformat()}.json"
+        if path.exists():
+            daily.append(json.loads(path.read_text()))
+    counts={s:sum(r.get("assessment")==s for d in daily for r in d["results"]) for s in ("correct","incorrect","partial","uncertain","blank")}
+    lines=[f"Week {days[0]} to {sunday}",f"Days with completed work: {len(daily)}/7",
+           "Verified model assessments require a linked key; review uncertain pages."]
+    lines += [f"{name}: {value} pages" for name,value in counts.items()]
+    lines += [f"{d['day']}: "+", ".join(f"p{r['page']} {r['assessment']}" for r in d["results"] if r["assessment"]!="blank") for d in daily]
+    result={"week_end":sunday.isoformat(),"days_with_reports":len(daily),"counts":counts,"lines":lines}
+    target=root / "Weekly" / f"{sunday.isoformat()}.json"
+    save_atomic(target,json.dumps(result,indent=2).encode())
+    render_report_pdf(result,target.with_suffix(".pdf"),f"JEE weekly report | {sunday.isoformat()}")
+    return result
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("command",choices=["plan","check","weekly","model-status","vision-self-test"])
+    p.add_argument("--date",type=date.fromisoformat,default=datetime.now(IST).date())
+    p.add_argument("--import-root",type=Path,default=DEFAULT_ROOT)
+    p.add_argument("--workflow-root",type=Path,default=ICLOUD_WORKFLOW_ROOT)
+    p.add_argument("--backlog-limit",type=int,default=1)
+    p.add_argument("--model",default="gemma4:12b-mlx")
+    p.add_argument("--ollama-url",default="http://127.0.0.1:11434")
+    args=p.parse_args()
+    if args.command=="plan":
+        if args.backlog_limit<0 or args.backlog_limit>3:
+            p.error("backlog limit must be between 0 and 3")
+        print(json.dumps(make_day(args.import_root,args.date,args.backlog_limit,args.workflow_root),indent=2,ensure_ascii=False))
+    elif args.command=="check":
+        print(json.dumps(checked_day(args.import_root,args.date,args.model,args.ollama_url,args.workflow_root),indent=2,ensure_ascii=False))
+    elif args.command=="weekly":
+        print(json.dumps(sunday_report(args.import_root,args.date,args.workflow_root),indent=2))
+    elif args.command=="model-status":
+        ok,reason=model_available(args.ollama_url,args.model)
+        print(json.dumps({"ready":ok,"reason":reason}))
+    else:
+        ok,reason=vision_self_test(args.ollama_url,args.model)
+        print(json.dumps({"ready":ok,"reason":reason}))
+
+
+if __name__=="__main__":
+    main()
