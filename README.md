@@ -68,3 +68,19 @@ The user LaunchAgent `com.aadigorasia.jeeprepagent.workflow` runs
 `~/Library/Logs/JEEPrepAgent/agent-service.log`. If a completed packet is
 present but the local model is unavailable, the tick records `check_pending`
 and retries on the next interval; it does not report a completed review.
+
+## Ollama readiness
+
+The official Homebrew `ollama` user service provides the local runtime and
+must listen only on `127.0.0.1:11434`. Its readiness checks are metadata-only:
+
+```sh
+brew services start ollama
+curl http://127.0.0.1:11434/api/show -d '{"model":"gemma4:12b-mlx"}'
+```
+
+`gemma4:12b-mlx` currently reports the `vision` capability through that API.
+This establishes runtime availability, not handwriting accuracy. Run
+`study_workflow.py vision-self-test` only when collection is idle; even then,
+handwriting feedback remains provisional and requires explicit answer-key
+evidence before it can receive a correctness label.
