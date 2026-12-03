@@ -98,7 +98,12 @@ async def run(command):
             print(f"Signed in locally as Telegram account ID {me.id}. Next: bind")
             return
         if command == "bind":
-            dialogs = [d async for d in client.iter_dialogs() if d.is_group]
+            # Some class spaces are broadcast-style channels rather than groups.
+            # Both kinds have stable IDs and can be read by the same client APIs.
+            dialogs = [
+                d async for d in client.iter_dialogs()
+                if d.is_group or d.is_channel
+            ]
             if not dialogs:
                 raise SystemExit("No group dialogs visible to this account.")
             chosen = {}
