@@ -56,6 +56,10 @@ controlled local image-input check before handwriting review is enabled; model
 feedback remains provisional and cannot label work correct without a linked,
 matching answer-key page.
 
+On an iPad, annotate the daily `Homework Packet.pdf` in `Today’s Work/<date>`
+and save the completed copy exactly as `Done/Homework Packet.pdf` beside it.
+The original packet is preserved unchanged.
+
 ## Local scheduler
 
 The user LaunchAgent `com.aadigorasia.jeeprepagent.workflow` runs

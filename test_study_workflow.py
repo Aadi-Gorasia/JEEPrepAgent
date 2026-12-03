@@ -45,6 +45,8 @@ class WorkflowTests(unittest.TestCase):
             packet=workflow/"Today’s Work"/"2026-12-04"/"Homework Packet.pdf"
             first_bytes=packet.read_bytes()
             self.assertEqual(len(first["tasks"]),1)
+            self.assertTrue((packet.parent/"Done").is_dir())
+            self.assertFalse((packet.parent/"Done"/"Homework Packet.pdf").exists())
             self.assertEqual(make_day(root,date(2026,12,4),workflow_root=workflow)["tasks"],first["tasks"])
             self.assertEqual(packet.read_bytes(),first_bytes)
             second=make_day(root,date(2026,12,5),workflow_root=workflow)

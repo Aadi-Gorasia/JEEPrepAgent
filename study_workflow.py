@@ -187,6 +187,9 @@ def make_day(import_root: Path, day: date, backlog_limit: int = 1, workflow_root
     workflow_root = workflow_location(workflow_root)
     work = workflow_root / "Today’s Work" / day.isoformat()
     output = work / "Homework Packet.pdf"
+    # The empty destination makes the iPad handoff explicit without touching
+    # the original packet or implying that handwriting has been checked.
+    (work / "Done").mkdir(parents=True, exist_ok=True)
     if output.exists() and output.with_suffix(".json").exists():
         return json.loads(output.with_suffix(".json").read_text())
     all_items = items_from_manifest(import_root)
