@@ -101,4 +101,7 @@ key page; a source-ID-to-PDF-path mapping is rejected. For example:
 ```
 
 Without an explicit page mapping (or matching verified question identifiers),
-the page is recorded as `uncertain` and no model grading call is made.
+the page is recorded as `uncertain` and cannot receive a correctness label.
+When the local model is available, it may still transcribe the newly added
+handwriting and describe legibility/what appears attempted; this keyless
+observation is kept separate from grading in the daily JSON and PDF report.

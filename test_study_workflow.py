@@ -4,11 +4,12 @@ import tempfile
 import unittest
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pymupdf
 
 from agent_service import tick
-from study_workflow import Item, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sunday_report
+from study_workflow import Item, checked_day, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sunday_report
 
 
 class WorkflowTests(unittest.TestCase):
@@ -110,6 +111,29 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(explicit_key_reference(keys,"chat:source",1)["key_page"],2)
         self.assertEqual(explicit_key_reference(keys,"chat:source",2)["key_page"],1)
         self.assertIsNone(explicit_key_reference({"chat:source": "/keys/reordered.pdf"},"chat:source",1))
+
+    def test_keyless_page_is_observed_but_never_graded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"BT Telegram Import"; root.mkdir()
+            workflow=Path(tmp)/"Workflow"
+            day=date(2026,12,4)
+            day_root=workflow/"Today’s Work"/day.isoformat(); (day_root/"Done").mkdir(parents=True)
+            original=day_root/"Homework Packet.pdf"
+            completed=day_root/"Done"/"Homework Packet.pdf"
+            for path, text in ((original,"Question 1"),(completed,"Question 1\nAttempt: 42")):
+                document=pymupdf.open(); page=document.new_page(); page.insert_text((40,60),text)
+                path.write_bytes(document.tobytes()); document.close()
+            original.with_suffix(".json").write_text(json.dumps({"sources": []}))
+            observation={"handwriting_legible":True,"answer_present":True,"transcription":"42",
+                         "assessment":"correct","feedback":"Attempted 42","evidence":"Visible 42"}
+            with patch("study_workflow.model_available",return_value=(True,"ready")), \
+                 patch("study_workflow.ollama_page",return_value=observation) as mocked:
+                report=checked_day(root,day,"mock-model","http://mock",workflow)
+            self.assertEqual(mocked.call_count,1)
+            result=report["results"][0]
+            self.assertEqual(result["assessment"],"uncertain")
+            self.assertEqual(result["transcription"],"42")
+            self.assertIn("not graded",result["note"])
 
 
 if __name__=="__main__":

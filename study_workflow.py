@@ -249,6 +249,7 @@ def ollama_page(base: str, model: str, original: bytes, completed: bytes, key: b
         "required":["handwriting_legible","answer_present","transcription","assessment","feedback","evidence"]}
     prompt=("Images are in order: original homework page, completed page, then optional official answer key. "
             "Read only handwriting ADDED to the completed page. Compare the exact question and the key when present. "
+            "If no third key image is present, only transcribe and describe the attempted handwriting; assessment MUST be uncertain. "
             "If the answer is illegible, the page lacks a matching key, or the correspondence is unclear, assessment MUST be uncertain. "
             "Do not invent a solution, a question number, or an answer. Give concise evidence and uncertainty. Return JSON.")
     images=[base64.b64encode(x).decode() for x in [original,completed]+([key] if key else [])]
@@ -326,12 +327,24 @@ def checked_day(import_root: Path, day: date, model: str, base: str, workflow_ro
             source_page = i + 2 - mapping["pages"][0] if mapping else None
             key_reference = (explicit_key_reference(answer_keys, mapping["id"], source_page)
                              if mapping and source_page is not None else None)
+            original_img=page_png(source[i]); work_img=page_png(work[i])
             if not key_reference:
-                results.append({
-                    "page": i + 1,
-                    "assessment": "uncertain",
-                    "feedback": "No explicit source-page to exact key-page mapping; grading skipped.",
-                })
+                try:
+                    observed=ollama_page(base,model,original_img,work_img,None)
+                    results.append({
+                        "page": i + 1,
+                        "assessment": "uncertain",
+                        "transcription": observed.get("transcription", ""),
+                        "feedback": observed.get("feedback", ""),
+                        "evidence": observed.get("evidence", ""),
+                        "handwriting_legible": bool(observed.get("handwriting_legible")),
+                        "key": None,
+                        "note": "No explicit source-page to exact key-page mapping; handwriting observed but not graded.",
+                    })
+                except (OSError,ValueError,KeyError,TimeoutError) as exc:
+                    results.append({"page":i+1,"assessment":"uncertain",
+                                    "feedback":f"Keyless local observation failed: {type(exc).__name__}: {exc}",
+                                    "note":"No explicit key mapping; correctness was not assessed."})
                 continue
             key_path=key_reference["key_path"]
             key_image=None
@@ -340,7 +353,6 @@ def checked_day(import_root: Path, day: date, model: str, base: str, workflow_ro
                     key_index=key_reference["key_page"] - 1
                     if key_index<key_doc.page_count:
                         key_image=page_png(key_doc[key_index])
-            original_img=page_png(source[i]); work_img=page_png(work[i])
             try:
                 first=ollama_page(base,model,original_img,work_img,key_image)
                 second=ollama_page(base,model,original_img,work_img,key_image)
