@@ -269,6 +269,35 @@ def page_changed(first: pymupdf.Page, second: pymupdf.Page) -> bool:
     return hashlib.sha256(page_png(first)).digest()!=hashlib.sha256(page_png(second)).digest()
 
 
+def explicit_key_reference(answer_keys: dict, source_id: str, source_page: int) -> dict | None:
+    """Return only an explicit source-page-to-key-page association.
+
+    A path to an answer-key PDF cannot establish that corresponding pages
+    contain the same question: keys are commonly reordered or incomplete.
+    """
+    source = answer_keys.get(source_id)
+    if not isinstance(source, dict):  # Reject legacy {source_id: "/key.pdf"}.
+        return None
+    pages = source.get("pages")
+    entry = pages.get(str(source_page)) if isinstance(pages, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    key_path, key_page = entry.get("key_path"), entry.get("key_page")
+    if not isinstance(key_path, str) or not isinstance(key_page, int) or key_page < 1:
+        return None
+    source_question = entry.get("source_question_id")
+    key_question = entry.get("key_question_id")
+    if ((source_question is not None or key_question is not None) and
+            (not isinstance(source_question, str) or source_question != key_question)):
+        return None
+    return {
+        "key_path": Path(key_path),
+        "key_page": key_page,
+        "source_question_id": source_question,
+        "key_question_id": key_question,
+    }
+
+
 def checked_day(import_root: Path, day: date, model: str, base: str, workflow_root: Path | None = None) -> dict:
     day_root=workflow_location(workflow_root) / "Today’s Work" / day.isoformat()
     original_path=day_root / "Homework Packet.pdf"
@@ -282,7 +311,7 @@ def checked_day(import_root: Path, day: date, model: str, base: str, workflow_ro
         raise RuntimeError(reason)
     plan=json.loads(original_path.with_suffix(".json").read_text())
     key_config=day_root / "answer_keys.json"
-    # Key paths must be explicitly associated with a source ID. Never guess.
+    # A key must identify the exact source and key pages. Never infer offsets.
     answer_keys=json.loads(key_config.read_text()) if key_config.exists() else {}
     results=[]
     with pymupdf.open(original_path) as source, pymupdf.open(completed_path) as work:
@@ -293,13 +322,24 @@ def checked_day(import_root: Path, day: date, model: str, base: str, workflow_ro
                 results.append({"page":i+1,"assessment":"blank","feedback":"No visible change on this page."})
                 continue
             mapping=next((x for x in plan["sources"] if x["pages"][0]<=i+1<=x["pages"][1]),None)
-            key_path=Path(answer_keys[mapping["id"]]) if mapping and mapping["id"] in answer_keys else None
+            # `pages[0]` is the one-based packet page where this source begins.
+            source_page = i + 2 - mapping["pages"][0] if mapping else None
+            key_reference = (explicit_key_reference(answer_keys, mapping["id"], source_page)
+                             if mapping and source_page is not None else None)
+            if not key_reference:
+                results.append({
+                    "page": i + 1,
+                    "assessment": "uncertain",
+                    "feedback": "No explicit source-page to exact key-page mapping; grading skipped.",
+                })
+                continue
+            key_path=key_reference["key_path"]
             key_image=None
             if key_path and key_path.is_file():
                 with pymupdf.open(key_path) as key_doc:
-                    offset=i+1-mapping["pages"][0]
-                    if offset<key_doc.page_count:
-                        key_image=page_png(key_doc[offset])
+                    key_index=key_reference["key_page"] - 1
+                    if key_index<key_doc.page_count:
+                        key_image=page_png(key_doc[key_index])
             original_img=page_png(source[i]); work_img=page_png(work[i])
             try:
                 first=ollama_page(base,model,original_img,work_img,key_image)
@@ -313,12 +353,13 @@ def checked_day(import_root: Path, day: date, model: str, base: str, workflow_ro
                     verdict="uncertain"
                 results.append({"page":i+1,"assessment":verdict,"transcription":first.get("transcription",""),
                                 "feedback":first.get("feedback",""),"evidence":first.get("evidence",""),
-                                "key":str(key_path) if key_image else None,"second_pass_agreed":first.get("assessment")==second.get("assessment")})
+                                "key":str(key_path) if key_image else None,"key_page":key_reference["key_page"],
+                                "second_pass_agreed":first.get("assessment")==second.get("assessment")})
             except (OSError,ValueError,KeyError,TimeoutError) as exc:
                 results.append({"page":i+1,"assessment":"uncertain","feedback":f"Local checking failed: {type(exc).__name__}: {exc}"})
     report={"day":day.isoformat(),"model":model,"input":str(completed_path),"source_sha256":hashlib.sha256(original_path.read_bytes()).hexdigest(),
             "completed_sha256":hashlib.sha256(completed_path.read_bytes()).hexdigest(),"results":results,
-            "note":"A model's feedback is provisional. Only pages with an explicit matching key and agreeing passes receive a correctness label."}
+            "note":"A model's feedback is provisional. Only pages with an explicit source-page-to-key-page mapping, a readable key, and agreeing passes receive a correctness label."}
     report_path=workflow_location(workflow_root) / "Report Card" / "Daily" / f"{day.isoformat()}.json"
     save_atomic(report_path,json.dumps(report,indent=2,ensure_ascii=False).encode())
     render_report_pdf(report,report_path.with_suffix(".pdf"),f"Daily feedback | {day.isoformat()}")

@@ -8,7 +8,7 @@ from pathlib import Path
 import pymupdf
 
 from agent_service import tick
-from study_workflow import Item, make_day, related_pdfs, resolved_tasks, sunday_report
+from study_workflow import Item, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sunday_report
 
 
 class WorkflowTests(unittest.TestCase):
@@ -101,6 +101,15 @@ class WorkflowTests(unittest.TestCase):
             result=tick(root,now,workflow_root=workflow,not_before=date(2026,12,4))
             self.assertEqual(result["actions"],[])
             self.assertFalse((workflow/"Today’s Work").exists())
+
+    def test_reordered_key_pdf_needs_explicit_page_mapping(self):
+        keys={"chat:source": {"pages": {
+            "1": {"key_path": "/keys/reordered.pdf", "key_page": 2},
+            "2": {"key_path": "/keys/reordered.pdf", "key_page": 1},
+        }}}
+        self.assertEqual(explicit_key_reference(keys,"chat:source",1)["key_page"],2)
+        self.assertEqual(explicit_key_reference(keys,"chat:source",2)["key_page"],1)
+        self.assertIsNone(explicit_key_reference({"chat:source": "/keys/reordered.pdf"},"chat:source",1))
 
 
 if __name__=="__main__":

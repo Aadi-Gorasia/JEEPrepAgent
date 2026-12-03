@@ -84,3 +84,21 @@ This establishes runtime availability, not handwriting accuracy. Run
 `study_workflow.py vision-self-test` only when collection is idle; even then,
 handwriting feedback remains provisional and requires explicit answer-key
 evidence before it can receive a correctness label.
+
+For grading, `answer_keys.json` must map every packet source page to the exact
+key page; a source-ID-to-PDF-path mapping is rejected. For example:
+
+```json
+{
+  "-100123:45": {
+    "pages": {
+      "1": {"key_path": "/local/keys.pdf", "key_page": 7},
+      "2": {"key_path": "/local/keys.pdf", "key_page": 3,
+             "source_question_id": "Q12", "key_question_id": "Q12"}
+    }
+  }
+}
+```
+
+Without an explicit page mapping (or matching verified question identifiers),
+the page is recorded as `uncertain` and no model grading call is made.
