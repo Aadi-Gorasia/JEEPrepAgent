@@ -6,6 +6,7 @@ existing JEE Prep archive outside its own "BT Telegram Import" directory.
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import re
@@ -19,6 +20,10 @@ from telegram_access import SESSION_PATH, load_config, normalized
 
 DEFAULT_ROOT = Path.home() / "Study" / "JEE Prep" / "BT Telegram Import"
 CUTOFF = datetime(2026, 12, 4, tzinfo=ZoneInfo("Asia/Kolkata"))
+
+
+class CollectorBusy(RuntimeError):
+    """Another collector owns either the import or the Telegram session."""
 
 SUBJECTS = {
     "Physics": re.compile(r"\b(physics|phy|mechanics|kinematics|electrostatics|optics|thermodynamics|gravitation|current electricity)\b", re.I),
@@ -168,6 +173,27 @@ def status_summary(db):
     ).fetchall())
 
 
+class collector_lock:
+    """Non-blocking process lock held for an entire import pass."""
+
+    def __init__(self, root: Path):
+        self.path = root / ".collector.lock"
+        self.handle = None
+
+    def __enter__(self):
+        self.handle = self.path.open("a+")
+        try:
+            fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            self.handle.close()
+            raise CollectorBusy("another collector already owns the import lock") from exc
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        self.handle.close()
+
+
 def configured_chats(config):
     """Prefer the collector's expanded stable-ID list over interactive bindings."""
     chats = config.get("import_chats") or config.get("groups", {})
@@ -235,6 +261,20 @@ async def discover(args):
 
 
 async def collect(args):
+    root = args.output.expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        with collector_lock(root):
+            return await _collect(args)
+    except CollectorBusy as exc:
+        return {"status": "busy", "reason": str(exc)}
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            return {"status": "busy", "reason": "Telegram session database is locked by another collector"}
+        raise
+
+
+async def _collect(args):
     try:
         from telethon import TelegramClient, errors
     except ImportError as exc:
@@ -243,10 +283,13 @@ async def collect(args):
     config = load_config()
     groups = configured_chats(config)
     root = args.output.expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
     db = database(root / "manifest.sqlite3")
     client = TelegramClient(str(SESSION_PATH), config["api_id"], config["api_hash"], flood_sleep_threshold=60)
-    await client.connect()
+    try:
+        await client.connect()
+    except sqlite3.OperationalError:
+        db.close()
+        raise
     if not await client.is_user_authorized():
         await client.disconnect()
         raise SystemExit("Telegram session expired. Run telegram_access.py auth again.")

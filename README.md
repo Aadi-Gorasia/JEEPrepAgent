@@ -69,6 +69,13 @@ The user LaunchAgent `com.aadigorasia.jeeprepagent.workflow` runs
 present but the local model is unavailable, the tick records `check_pending`
 and retries on the next interval; it does not report a completed review.
 
+`com.aadigorasia.jeeprepagent.collector` is a separate 15-minute incremental
+collector job, with an additional 01:45 IST trigger before packet planning.
+It runs before new work is planned and catches up after wake. The collector
+uses a non-blocking import lock and handles a locked Telethon session by
+logging a JSON `status: busy` result, then retrying at the next interval. It
+never overlaps the full import or opens a second Telegram session.
+
 ## Ollama readiness
 
 The official Homebrew `ollama` user service provides the local runtime and

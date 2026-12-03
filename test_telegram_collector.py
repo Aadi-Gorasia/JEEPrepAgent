@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from telegram_collector import (
-    categorize, checkpoint, configured_chats, database, date_bucket, record, safe_name,
+    CollectorBusy, categorize, checkpoint, collector_lock, configured_chats, database, date_bucket, record, safe_name,
     status_summary, text_homework_path, write_text_homework,
 )
 
@@ -65,6 +65,14 @@ class CollectorTests(unittest.TestCase):
     def test_collector_chat_config_rejects_duplicate_ids(self):
         with self.assertRaises(SystemExit):
             configured_chats({"import_chats": {"a": {"id": 1}, "b": {"id": 1}}})
+
+    def test_collector_lock_rejects_an_overlapping_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with collector_lock(root):
+                with self.assertRaises(CollectorBusy):
+                    with collector_lock(root):
+                        pass
 
 
 if __name__ == "__main__":
