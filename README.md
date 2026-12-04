@@ -22,18 +22,19 @@ answer keys are deliberately excluded from Git.
    historical import and later catch-up idempotent; hashes prevent repeated
    copies from being counted as unique PDFs. Protected, skipped, duplicate, and
    failed records remain visible in the manifest.
-3. **Prepares daily work.** `study_workflow.py` selects bounded homework and
-   related local material, then creates `Homework Packet.pdf` at 02:00
-   Asia/Kolkata. Work dated before 2026-12-04 is bounded backlog; newer work
-   has priority. Packet creation is idempotent and never alters originals.
+3. **Prepares daily work.** The installed workflow uses `study_workflow.py`.
+   The new `nightly_service.py` pipeline uses local Ollama planner, source
+   linker, and page locator roles. Work dated before 2026-12-04 is backlog,
+   limited to one task on a light day; current homework has priority. It keeps
+   a local immutable baseline and never alters sources.
 4. **Supports an iPad loop.** Only the current packet, its empty `Done` folder,
    and report cards live in iCloud Drive. The student annotates the packet on
    iPad and saves the completed copy as `Done/Homework Packet.pdf`.
-5. **Reviews cautiously.** A local Ollama vision model may transcribe added
-   handwriting and describe legibility. Correct/incorrect/partial verdicts
-   require an explicit source-page to exact answer-key-page mapping (or
-   verified matching question IDs). Without that evidence, the result is
-   always `uncertain`.
+5. **Reviews cautiously.** The new pipeline uses a local vision observer,
+   independent solver, and verifier. It marks the packet complete only when
+   every assigned question has a verified crop and legible attempt. Unresolved
+   assignments remain visible as needing review. Solver disagreements are
+   reported as uncertain; model judgments are not guaranteed grades.
 
 ## Storage and privacy boundaries
 
@@ -60,6 +61,13 @@ After all four Telegram histories have reconciled and no message is marked faile
 - `collector_service.py` — launchd-safe incremental collector entry point.
 - `study_workflow.py` — packet generation, cautious review, and Sunday reports.
 - `agent_service.py` — lightweight 15-minute workflow scheduler entry point.
+- `textbook_index.py` — local page index of the 18 BT textbook modules; leaves
+  source PDFs in Downloads.
+- `local_pipeline.py` — evidence-bound Ollama planner and one PDF packet.
+- `local_review.py`, `local_watcher.py` — local question review, stable-file
+  detection, and daily report creation.
+- `local_weekly.py` — weekly counts and local model narrative.
+- `nightly_service.py` — candidate replacement for the installed workflow job.
 - `test_*.py` — synthetic tests; no Telegram access or model inference needed.
 
 ## Telegram scope
@@ -102,6 +110,20 @@ Today’s Work/<YYYY-MM-DD>/Done/Homework Packet.pdf
 The original `Homework Packet.pdf` must remain in place. Completed work is
 reviewed on a later lightweight scheduler tick. Sunday summaries identify
 completed, missing, pending, and uncertain work; they do not invent grades.
+
+### New local pipeline status
+
+The new modules are code and tests, not yet the installed launchd job. A real
+Ollama pilot from the imported archive created a 15-page Chemistry DPP packet
+with one backlog task. It could not verify exact question boundaries for that
+DPP, so automatic completion and grading abstain. Handwriting accuracy needs
+a benchmark against annotated work before automatic verdicts can be trusted.
+Model calls use `127.0.0.1:11434`; coursework is not sent to a remote AI API.
+
+Once installed, run `nightly_service.py` every 15 minutes. Planning starts at
+02:00 IST; stable work is checked from 21:00 to 05:00, and Monday's run creates
+Sunday's weekly report. The textbook index belongs in the local
+`Study/JEE Prep/Workflow State` folder, never in Git or iCloud.
 
 ## Scheduling and reliability
 
