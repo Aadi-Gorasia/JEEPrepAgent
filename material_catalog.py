@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pymupdf
 
 IST = ZoneInfo("Asia/Kolkata")
-DOWNLOADS = Path.home() / "Downloads"
+DOWNLOADS = Path.home() / "Study" / "JEE Prep" / "Modules"
 CATALOG = Path.home() / "Library" / "Application Support" / "JEEStudyAgent" / "material_catalog.json"
 SUBJECT = {"physics": "Physics", "chemistry": "Chemistry", "math": "Mathematics", "maths": "Mathematics"}
 KEY_WORDS = re.compile(r"\b(answer|solution|soln|key|hint)\b", re.I)

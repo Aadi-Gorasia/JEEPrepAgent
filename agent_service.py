@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 from study_workflow import (DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, checked_day, make_day,
                             sample_math_packet, sunday_report, workflow_location)
+from material_catalog import index_modules
+from academic_planner import write_plan
 
 IST=ZoneInfo("Asia/Kolkata")
 
@@ -18,6 +20,8 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
     now=now.astimezone(IST)
     workflow=workflow_location(workflow_root)
     actions=[]
+    catalog = index_modules()
+    study_plan = write_plan(import_root, now.date(), workflow / "Planning" / "Current Plan.json")
     # This is independent from daily planning: it reads the collector's WAL
     # manifest and waits for a full four-chat reconciliation before creating a
     # one-time sample. It never starts or interrupts the collector.
@@ -52,7 +56,9 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
         if not target.exists() or target.stat().st_mtime<fresh:
             summary=sunday_report(import_root,yesterday,workflow)
             actions.append({"weekly":yesterday.isoformat(),"days":summary["days_with_reports"]})
-    return {"at":now.isoformat(),"actions":actions,"sample":sample}
+    return {"at":now.isoformat(),"actions":actions,"sample":sample,
+            "catalog_modules": len(catalog["modules"]),
+            "planning": study_plan["summary"]}
 
 
 if __name__=="__main__":
