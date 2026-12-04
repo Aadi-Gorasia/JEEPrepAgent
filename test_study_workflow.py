@@ -1,4 +1,5 @@
 import json
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -13,6 +14,31 @@ from study_workflow import Item, baseline_reconciliation, checked_day, explicit_
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_full_day_simulation_creates_packet_routes_partial_and_weekly_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"import"; root.mkdir(); workflow=Path(tmp)/"workflow"
+            source=root/"Fluid DPP.pdf"
+            doc=pymupdf.open(); doc.new_page().insert_text((50,60),"1. Dummy fluid question\n2. Another question")
+            source.write_bytes(doc.tobytes()); doc.close()
+            db=sqlite3.connect(root/"manifest.sqlite3")
+            db.execute("CREATE TABLE messages(chat_id INTEGER,message_id INTEGER,chat_role TEXT,sent_at TEXT,text TEXT,source_name TEXT,destination TEXT,status TEXT)")
+            db.execute("INSERT INTO messages VALUES (1,1,'active','2026-12-04T01:00:00+05:30','Physics homework Fluids DPP questions 1-20','',NULL,'text_homework')")
+            db.execute("INSERT INTO messages VALUES (1,2,'active','2026-12-04T01:05:00+05:30','',?,?,'downloaded')", (source.name,str(source)))
+            db.commit(); db.close()
+            start=tick(root,datetime.fromisoformat("2026-12-05T02:00:00+05:30"),workflow_root=workflow)
+            packet=workflow/"Today’s Work"/"2026-12-05"/"Homework Packet.pdf"
+            self.assertTrue(packet.is_file()); self.assertTrue((workflow/"Planning"/"Current Plan.json").is_file())
+            done=packet.parent/"Done"/packet.name; shutil.copy2(packet,done)
+            with patch("agent_service.checked_day",return_value={"results":[{"assessment":"partial"},{"assessment":"blank"}]}):
+                night=tick(root,datetime.fromisoformat("2026-12-05T23:00:00+05:30"),workflow_root=workflow)
+            self.assertTrue((workflow/"Working"/"2026-12-05"/packet.name).is_file())
+            self.assertTrue(any("partial_to_working" in action for action in night["actions"]))
+            daily=workflow/"Report Card"/"Daily"; daily.mkdir(parents=True,exist_ok=True)
+            (daily/"2026-12-06.json").write_text(json.dumps({"day":"2026-12-06","results":[{"assessment":"partial"}]}))
+            monday=tick(root,datetime.fromisoformat("2026-12-07T02:00:00+05:30"),workflow_root=workflow)
+            self.assertTrue((workflow/"Report Card"/"Weekly"/"2026-12-06.pdf").is_file())
+            self.assertTrue(any("weekly" in action for action in monday["actions"]))
+
     def test_partial_submission_requires_some_but_not_all_pages_changed(self):
         self.assertTrue(partial_submission({"results":[{"assessment":"blank"},{"assessment":"uncertain"}]}))
         self.assertFalse(partial_submission({"results":[{"assessment":"blank"}]}))

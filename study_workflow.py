@@ -662,7 +662,7 @@ def sunday_report(import_root: Path, sunday: date, workflow_root: Path | None = 
     lines=[f"Week {days[0]} to {sunday}",f"Days with completed work: {len(daily)}/7",
            "Verified model assessments require a linked key; review uncertain pages."]
     lines += [f"{name}: {value} pages" for name,value in counts.items()]
-    lines += [f"{d['day']}: "+", ".join(f"p{r['page']} {r['assessment']}" for r in d["results"] if r["assessment"]!="blank") for d in daily]
+    lines += [f"{d.get('day', 'unknown')}: "+", ".join(f"p{r.get('page', '?')} {r.get('assessment', 'uncertain')}" for r in d.get("results", []) if r.get("assessment")!="blank") for d in daily]
     result={"week_end":sunday.isoformat(),"days_with_reports":len(daily),"counts":counts,"lines":lines}
     target=root / "Weekly" / f"{sunday.isoformat()}.json"
     save_atomic(target,json.dumps(result,indent=2).encode())
