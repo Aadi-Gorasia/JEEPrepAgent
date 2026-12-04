@@ -8,11 +8,15 @@ from unittest.mock import patch
 
 import pymupdf
 
-from agent_service import tick
+from agent_service import partial_submission, tick
 from study_workflow import Item, baseline_reconciliation, checked_day, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sample_math_packet, sunday_report
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_partial_submission_requires_some_but_not_all_pages_changed(self):
+        self.assertTrue(partial_submission({"results":[{"assessment":"blank"},{"assessment":"uncertain"}]}))
+        self.assertFalse(partial_submission({"results":[{"assessment":"blank"}]}))
+        self.assertFalse(partial_submission({"results":[{"assessment":"partial"}]}))
     def test_sample_waits_for_all_chats_then_links_explicit_two_sheets_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "BT Telegram Import"; root.mkdir()

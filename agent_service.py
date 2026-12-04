@@ -13,6 +13,16 @@ from material_catalog import index_modules
 from academic_planner import write_plan
 
 IST=ZoneInfo("Asia/Kolkata")
+STUDY_POLICY={"mandatory_window":{"start":"03:00","end":"06:00","days":"daily"},
+              "optional_evening_minutes":60,"plan_changes":"approval_required",
+              "ollama_scope":"local JEE files only; no network or shell access"}
+
+
+def partial_submission(report: dict) -> bool:
+    """Only a genuinely incomplete annotated packet enters Working."""
+    results=report.get("results", [])
+    changed=sum(entry.get("assessment") != "blank" for entry in results)
+    return bool(changed and changed < len(results))
 
 
 def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow_root: Path | None=None,
@@ -22,6 +32,9 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
     actions=[]
     catalog = index_modules()
     study_plan = write_plan(import_root, now.date(), workflow / "Planning" / "Current Plan.json")
+    policy_path=workflow / "Planning" / "Study Policy.json"
+    policy_path.parent.mkdir(parents=True,exist_ok=True)
+    policy_path.write_text(json.dumps(STUDY_POLICY,indent=2))
     # This is independent from daily planning: it reads the collector's WAL
     # manifest and waits for a full four-chat reconciliation before creating a
     # one-time sample. It never starts or interrupts the collector.
@@ -46,6 +59,12 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
         try:
             reviewed=checked_day(import_root,yesterday,model,"http://127.0.0.1:11434",workflow)
             actions.append({"checked":yesterday.isoformat(),"pages":len(reviewed["results"])})
+            if partial_submission(reviewed):
+                carry=workflow / "Working" / yesterday.isoformat() / "Homework Packet.pdf"
+                if not carry.exists():
+                    carry.parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copy2(completed,carry)
+                    actions.append({"partial_to_working":str(carry)})
         except (RuntimeError,OSError,ValueError) as exc:
             actions.append({"check_pending":str(exc)})
     # Monday after midnight: all of Sunday is now available for weekly summary.
