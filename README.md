@@ -138,6 +138,10 @@ Two per-user launchd agents are installed on this Mac:
 | `com.aadigorasia.jeeprepagent.collector` | Every 15 minutes, plus 01:45 IST | Incremental Telegram catch-up before daily planning and after wake/evening posts |
 | `com.aadigorasia.jeeprepagent.workflow` | Every 15 minutes; planning occurs at 02:00 IST | Packet creation, completed-packet detection, and Sunday reporting |
 
+### Local status dashboard
+
+The private dashboard runs only on this Mac at [http://127.0.0.1:8765](http://127.0.0.1:8765). It shows the collector and workflow agent state, last exit code, Telegram reconciliation, local model readiness, sample state, daily packets, `Done` copies, reports, and carried-forward `Working` days. It is bound to `127.0.0.1`, so it is not exposed on the local network or internet.
+
 The collector has a non-blocking import lock. If a full import is running, or
 the Telethon session database is already locked, it logs JSON with
 `"status": "busy"`, exits successfully, and retries at the next interval. It

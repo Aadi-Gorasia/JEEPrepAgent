@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JEE Prep — Automation Status</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-rounded, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #07131f; color: #edf5ff; }
+    body { margin: 0; padding: 2rem; background: radial-gradient(circle at top right, #12385a, #07131f 48rem); min-height: 100vh; box-sizing: border-box; }
+    main { max-width: 1050px; margin: auto; } h1 { font-size: clamp(2rem, 5vw, 3.3rem); margin: .2rem 0; } h2 { font-size: 1.15rem; margin: 0 0 .9rem; }
+    .sub, small { color: #a9bfd2; } .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+    .card { border: 1px solid #244967; border-radius: 16px; background: #0c2031e8; padding: 1.1rem; } .good { color: #55dfaa; } .warn { color: #ffd06b; } .bad { color: #ff8383; }
+    .value { font-size: 1.55rem; font-weight: 750; margin: .2rem 0; } table { width:100%; border-collapse: collapse; } th, td { text-align:left; padding:.7rem .3rem; border-bottom:1px solid #244967; } th { color:#a9bfd2; font-weight:600; }
+    code { color:#b8e1ff; word-break: break-all; } #error { display:none; } .pill { display:inline-block; border-radius:99px; padding:.2rem .55rem; font-size:.8rem; background:#153650; }
+  </style>
+</head>
+<body><main>
+  <p class="pill">LOCAL ONLY · JEEPrepAgent</p>
+  <h1>Automation status</h1>
+  <p class="sub">Refreshes every 30 seconds. This page never sends your coursework anywhere.</p>
+  <p id="error" class="bad"></p>
+  <section class="grid" id="summary"></section>
+  <section class="grid" id="agents"></section>
+  <section class="card"><h2>Daily packets</h2><table><thead><tr><th>Date</th><th>Tasks</th><th>Packet</th><th>Done copy</th><th>Review</th></tr></thead><tbody id="days"></tbody></table></section>
+  <section class="card"><h2>Working / carried-forward days</h2><div id="working" class="sub"></div></section>
+  <section class="card"><h2>Where to find today’s packet</h2><code id="packet"></code><p class="sub">On iPad: Files → iCloud Drive → JEE Prep Workflow → Today’s Work → today’s date → Homework Packet.pdf. Save your annotated copy as Done/Homework Packet.pdf; leave the original untouched.</p></section>
+  <p class="sub">Last updated: <span id="updated">—</span></p>
+</main><script>
+const icon = yes => `<span class="${yes ? 'good' : 'warn'}">${yes ? '● ready' : '● attention'}</span>`;
+function agentCard(agent) { const okay = agent.loaded && agent.last_exit_code === '0'; return `<article class="card"><h2>${agent.label.replace('com.aadigorasia.jeeprepagent.', '')}</h2><div class="value">${icon(okay)}</div><small>${agent.loaded ? `state: ${agent.state}; last exit: ${agent.last_exit_code}; runs: ${agent.runs}` : agent.detail}</small></article>`; }
+async function refresh() { try { const data = await (await fetch('/api/status', {cache:'no-store'})).json();
+  const baseline = data.baseline.ready, model = data.local_model.ready;
+  document.querySelector('#summary').innerHTML = `<article class="card"><h2>Telegram baseline</h2><div class="value">${icon(baseline)}</div><small>${data.baseline.reason}</small></article><article class="card"><h2>Local review model</h2><div class="value">${icon(model)}</div><small>${data.local_model.detail}</small></article><article class="card"><h2>Math sample</h2><div class="value">${icon(data.sample.packet && data.sample.provenance)}</div><small>Packet and provenance ${data.sample.packet && data.sample.provenance ? 'are present' : 'need attention'}.</small></article>`;
+  document.querySelector('#agents').innerHTML = data.agents.map(agentCard).join('');
+  document.querySelector('#days').innerHTML = data.days.length ? data.days.map(day => `<tr><td>${day.day}${day.day === data.today ? ' <span class="pill">today</span>' : ''}</td><td>${day.tasks}</td><td>${icon(day.packet)}</td><td>${icon(day.done)}</td><td>${icon(day.reviewed)}</td></tr>`).join('') : '<tr><td colspan="5">No packets yet.</td></tr>';
+  document.querySelector('#working').textContent = data.working_days.length ? data.working_days.join(', ') : 'No carried-forward work.';
+  document.querySelector('#packet').textContent = data.paths.today_packet; document.querySelector('#updated').textContent = new Date(data.updated_at).toLocaleString();
+  document.querySelector('#error').style.display = 'none';
+} catch (error) { const node=document.querySelector('#error'); node.textContent=`Dashboard could not read local status: ${error.message}`; node.style.display='block'; } }
+refresh(); setInterval(refresh, 30000);
+</script></body></html>
