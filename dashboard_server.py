@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from study_workflow import (DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, baseline_reconciliation,
                             model_available, sample_paths, workflow_location)
+from material_catalog import load_catalog
 
 IST = ZoneInfo("Asia/Kolkata")
 ROOT = Path(__file__).resolve().parent
@@ -59,6 +60,7 @@ def dashboard_status(import_root: Path = DEFAULT_ROOT, workflow_root: Path | Non
     working = sorted((path.name for path in (workflow / "Working").glob("20??-??-??") if path.is_dir()), reverse=True)
     sample_pdf, sample_json, sample_status = sample_paths(workflow)
     model_ok, model_detail = model_available("http://127.0.0.1:11434", "gemma4:12b-mlx")
+    catalog = load_catalog()
     return {
         "updated_at": datetime.now(IST).isoformat(),
         "today": today,
@@ -66,6 +68,7 @@ def dashboard_status(import_root: Path = DEFAULT_ROOT, workflow_root: Path | Non
         "agents": [launchd_state(label) for label in AGENTS],
         "local_model": {"ready": model_ok, "detail": model_detail},
         "sample": {"packet": sample_pdf.is_file(), "provenance": sample_json.is_file(), "status": sample_status.is_file()},
+        "catalog": {"modules": len(catalog.get("modules", [])), "generated_at": catalog.get("generated_at")},
         "days": [day_state(workflow, day) for day in days],
         "working_days": working,
         "paths": {"workflow": str(workflow), "today_packet": str(workflow / "Today’s Work" / today / "Homework Packet.pdf")},
