@@ -96,6 +96,7 @@ def review_question(question_png: bytes, work_png: bytes, *, subject: str,
                 "Do not decide correctness. Return evidence tied to visible marks as JSON.",
                 [question_png, work_png], OBSERVE_SCHEMA)
             result.update({"attempted": observation.get("attempted") is True,
+                           "handwriting_legible": observation.get("handwriting_legible") is True,
                            "question_text": str(observation.get("question_text", "")),
                            "student_answer": str(observation.get("student_answer", "")),
                            "student_work": str(observation.get("student_work", "")),

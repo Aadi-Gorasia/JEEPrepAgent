@@ -51,6 +51,8 @@ class LocalReviewTests(unittest.TestCase):
         client = FakeClient([OBS, SOLVE, VERIFY])
         result = review_question(b"question", b"work", subject="Mathematics", question_id="Q1", client=client)
         self.assertEqual(result["assessment"], "correct")
+        self.assertTrue(result["handwriting_legible"])
+        self.assertTrue(completion_decision([result], ["Q1"], file_stable=True)["complete"])
         self.assertEqual([s["role"] for s in result["stages"]],
                          ["observer", "independent_solver", "independent_verifier"])
         self.assertEqual(len(client.calls[1]["images"]), 1)
