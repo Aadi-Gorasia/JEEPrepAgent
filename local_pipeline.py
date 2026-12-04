@@ -393,8 +393,22 @@ def generate_day(import_root: Path, day: date, workflow_root: Path | None, index
     workflow = workflow_location(workflow_root or ICLOUD_WORKFLOW_ROOT)
     target = workflow / "Today’s Work" / day.isoformat() / "Homework Packet.pdf"
     sidecar = target.with_suffix(".json")
+    archive = archive_root or (import_root.parent / "Workflow State")
+    baseline = archive / "Original Packets" / day.isoformat() / "Homework Packet.pdf"
     if target.exists():
+        if not sidecar.is_file() or not baseline.is_file():
+            return {"state": "pending_repair", "reason": "Existing packet lacks its plan or immutable baseline"}
         return {"state": "existing", "packet": str(target), "sidecar": str(sidecar)}
+    if sidecar.is_file():
+        try:
+            saved = json.loads(sidecar.read_text())
+            if Path(saved["baseline_path"]) != baseline or digest(baseline) != saved["baseline_sha256"]:
+                raise ValueError("Saved plan does not match immutable baseline")
+            if save_new_atomic(target, baseline.read_bytes()):
+                return {"state": "recovered", "packet": str(target), "sidecar": str(sidecar)}
+            return {"state": "existing", "packet": str(target), "sidecar": str(sidecar)}
+        except (OSError, ValueError, KeyError) as exc:
+            return {"state": "pending_repair", "reason": f"Saved plan recovery failed: {exc}"}
     items = items_from_manifest(import_root)
     selected, note = select_work(items, day, previously_planned(workflow), roles)
     plans = [source_plan(task, items, index_path, roles) for task in selected]
@@ -402,17 +416,16 @@ def generate_day(import_root: Path, day: date, workflow_root: Path | None, index
     if manifest["packet_pages"] > max_packet_pages:
         return {"state": "pending_load", "reason": "Packet exceeds page budget; no PDF published",
                 "pages": manifest["packet_pages"]}
-    archive = archive_root or (import_root.parent / "Workflow State")
-    baseline = archive / "Original Packets" / day.isoformat() / "Homework Packet.pdf"
     if baseline.exists() and digest(baseline) != hashlib.sha256(payload).hexdigest():
         return {"state": "pending_conflict", "reason": "Immutable baseline differs"}
     if not baseline.exists():
         save_new_atomic(baseline, payload)
-    if not save_new_atomic(target, payload):
-        return {"state": "existing", "packet": str(target), "sidecar": str(sidecar)}
     manifest["baseline_path"] = str(baseline)
     manifest["baseline_sha256"] = hashlib.sha256(payload).hexdigest()
-    save_new_atomic(sidecar, json.dumps(manifest, indent=2, ensure_ascii=False).encode())
+    if not save_new_atomic(sidecar, json.dumps(manifest, indent=2, ensure_ascii=False).encode()):
+        return {"state": "pending_conflict", "reason": "Another plan already exists"}
+    if not save_new_atomic(target, payload):
+        return {"state": "existing", "packet": str(target), "sidecar": str(sidecar)}
     return {"state": "created", "packet": str(target), "sidecar": str(sidecar),
             "pages": manifest["packet_pages"], "tasks": len(selected),
             "warnings": manifest["warnings"]}

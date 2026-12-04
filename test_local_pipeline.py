@@ -82,6 +82,11 @@ class LocalPipelineTests(unittest.TestCase):
             self.assertEqual(build_daily_packet(root, date(2026, 12, 5), workflow,
                                                 Path(tmp) / "missing-index.sqlite", roles)["state"], "existing")
             self.assertEqual(Path(result["packet"]).read_bytes(), before)
+            Path(result["packet"]).unlink()  # Simulate crash after sidecar, before PDF publish.
+            recovered = build_daily_packet(root, date(2026, 12, 5), workflow,
+                                           Path(tmp) / "missing-index.sqlite", roles)
+            self.assertEqual(recovered["state"], "recovered")
+            self.assertEqual(Path(result["packet"]).read_bytes(), before)
 
     def test_verified_textbook_question_is_cropped_and_mapped(self):
         with tempfile.TemporaryDirectory() as tmp:
