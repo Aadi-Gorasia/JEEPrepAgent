@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+import urllib.request
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,32 @@ IST = ZoneInfo("Asia/Kolkata")
 ROOT = Path(__file__).resolve().parent
 PAGE = ROOT / "dashboard" / "index.html"
 AGENTS = ("com.aadigorasia.jeeprepagent.collector", "com.aadigorasia.jeeprepagent.workflow")
+
+
+def local_doubt(question: str, workflow: Path) -> str:
+    """Ask Ollama only about the locally generated study-plan summary."""
+    if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+        raise ValueError("Enter a study question of up to 2,000 characters.")
+    plan = workflow / "Planning" / "Current Plan.json"
+    context = plan.read_text()[:12000] if plan.is_file() else "No current plan is available."
+    prompt = ("You are a private JEE study assistant. Use only this local planning context. "
+              "Do not claim to inspect files, browse, or control the Mac. If the context lacks an answer, say so.\n\n"
+              f"PLAN:\n{context}\n\nSTUDENT QUESTION:\n{question.strip()}")
+    payload = {"model": "gemma4:12b-mlx", "stream": False,
+               "messages": [{"role": "user", "content": prompt}]}
+    request = urllib.request.Request("http://127.0.0.1:11434/api/chat", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=180) as response:
+        return json.load(response)["message"]["content"].strip()
+
+
+def save_adjustment_request(text: str, workflow: Path) -> dict:
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+        raise ValueError("Enter an adjustment request of up to 2,000 characters.")
+    request = {"requested_at": datetime.now(IST).isoformat(), "request": text.strip(), "state": "pending_approval"}
+    path = workflow / "Planning" / "Adjustment Request.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(request, indent=2, ensure_ascii=False))
+    return request
 
 
 def launchd_state(label: str) -> dict:
@@ -90,6 +117,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(json.dumps(dashboard_status(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
         else:
             self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length))
+            workflow = workflow_location()
+            if self.path == "/api/doubt":
+                payload = {"answer": local_doubt(data.get("question", ""), workflow)}
+            elif self.path == "/api/adjustment":
+                payload = save_adjustment_request(data.get("request", ""), workflow)
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND); return
+            self._reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        except (ValueError, OSError, KeyError, json.JSONDecodeError, urllib.error.URLError) as exc:
+            self.send_response(HTTPStatus.BAD_REQUEST)
+            self.end_headers(); self.wfile.write(json.dumps({"error": str(exc)}).encode())
 
     def _reply(self, body: bytes, content_type: str) -> None:
         self.send_response(HTTPStatus.OK)

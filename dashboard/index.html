@@ -12,6 +12,7 @@
     .card { border: 1px solid #244967; border-radius: 16px; background: #0c2031e8; padding: 1.1rem; } .good { color: #55dfaa; } .warn { color: #ffd06b; } .bad { color: #ff8383; }
     .value { font-size: 1.55rem; font-weight: 750; margin: .2rem 0; } table { width:100%; border-collapse: collapse; } th, td { text-align:left; padding:.7rem .3rem; border-bottom:1px solid #244967; } th { color:#a9bfd2; font-weight:600; }
     code { color:#b8e1ff; word-break: break-all; } #error { display:none; } .pill { display:inline-block; border-radius:99px; padding:.2rem .55rem; font-size:.8rem; background:#153650; }
+    textarea { width:100%; min-height:5rem; box-sizing:border-box; margin:.3rem 0 .7rem; border:1px solid #345d7b; border-radius:10px; background:#07131f; color:#edf5ff; padding:.7rem; font:inherit; } button { background:#56dca9; border:0; padding:.65rem .9rem; border-radius:9px; font-weight:700; cursor:pointer; }
   </style>
 </head>
 <body><main>
@@ -21,6 +22,7 @@
   <p id="error" class="bad"></p>
   <section class="grid" id="summary"></section>
   <section class="card"><h2>Planning queue</h2><div id="planning" class="sub"></div><p class="sub">Every plan is prepared locally and requires your approval before it replaces a packet.</p></section>
+  <section class="grid"><article class="card"><h2>Ask local Ollama</h2><textarea id="doubt" placeholder="Ask about your study plan or a doubt..."></textarea><button onclick="askDoubt()">Ask privately</button><p id="answer" class="sub"></p></article><article class="card"><h2>Request a schedule change</h2><textarea id="adjust" placeholder="e.g. Move chemistry backlog to Saturday"></textarea><button onclick="requestAdjustment()">Save for approval</button><p id="adjustStatus" class="sub"></p></article></section>
   <section class="grid" id="agents"></section>
   <section class="card"><h2>Daily packets</h2><table><thead><tr><th>Date</th><th>Tasks</th><th>Packet</th><th>Done copy</th><th>Review</th></tr></thead><tbody id="days"></tbody></table></section>
   <section class="card"><h2>Working / carried-forward days</h2><div id="working" class="sub"></div></section>
@@ -40,4 +42,7 @@ async function refresh() { try { const data = await (await fetch('/api/status', 
   document.querySelector('#error').style.display = 'none';
 } catch (error) { const node=document.querySelector('#error'); node.textContent=`Dashboard could not read local status: ${error.message}`; node.style.display='block'; } }
 refresh(); setInterval(refresh, 30000);
+async function post(path, value) { const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)}); const d=await r.json(); if(!r.ok) throw Error(d.error||'Request failed'); return d; }
+async function askDoubt(){ const node=document.querySelector('#answer'); node.textContent='Thinking locally…'; try { node.textContent=(await post('/api/doubt',{question:document.querySelector('#doubt').value})).answer; } catch(e){node.textContent=e.message;} }
+async function requestAdjustment(){ const node=document.querySelector('#adjustStatus'); try { const d=await post('/api/adjustment',{request:document.querySelector('#adjust').value}); node.textContent=`Saved for approval at ${new Date(d.requested_at).toLocaleString()}.`; } catch(e){node.textContent=e.message;} }
 </script></body></html>
