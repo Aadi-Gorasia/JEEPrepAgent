@@ -124,6 +124,10 @@ Once installed, run `nightly_service.py` every 15 minutes. Planning starts at
 02:00 IST; stable work is checked from 21:00 to 05:00, and Monday's run creates
 Sunday's weekly report. The textbook index belongs in the local
 `Study/JEE Prep/Workflow State` folder, never in Git or iCloud.
+`install_mac.py` checks the import and 18-module index without changes by
+default. Its `--apply` mode backs up the existing workflow plist, copies the
+index, replaces only that launchd job, and restores the old job if bootstrap
+fails. The separate Telegram collector job is left running.
 
 ## Scheduling and reliability
 
