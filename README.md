@@ -129,6 +129,36 @@ default. Its `--apply` mode backs up the existing workflow plist, copies the
 index, replaces only that launchd job, and restores the old job if bootstrap
 fails. The separate Telegram collector job is left running.
 
+### One-time Mathematics sample
+
+After the complete four-chat Telegram baseline has reconciled, the workflow
+creates one clearly marked backlog sample at:
+
+```text
+~/Library/Mobile Documents/com~apple~CloudDocs/JEE Prep Workflow/
+  Sample Packets/Mathematics/
+    Sample Math Homework.pdf
+    Sample Math Homework.json
+    Sample Math Homework.status.json
+```
+
+It is not a daily plan and is never counted as planned homework. The gate
+requires at least `active=109`, `active_chat=659`, `older_1=492`, and
+`older_2=561` manifest records, with zero `failed` records. The agent reads a
+short SQLite/WAL snapshot on each 15-minute tick; a locked or incomplete
+snapshot is a retry, not a completion signal.
+
+The sample contains no inferred textbook references. It uses only a readable,
+bounded (at most 20 source pages) Mathematics PDF with the original assignment
+text and Telegram provenance. A narrowly scoped exception permits an explicit
+same-chat adjacent instruction such as “solve above two sheets”: the linked
+non-solution PDFs must be among the three immediately preceding message IDs,
+readable, named consistently, and stay within the two-PDF/20-page bound. The sidecar records both assignment
+and source message IDs, dates, page ranges, hashes, and original local paths.
+If no trustworthy match exists, `Sample Math Homework.status.json` reports a
+visible pending reason and the next tick retries. Existing sample files are
+never overwritten, so annotations remain safe.
+
 ## Scheduling and reliability
 
 Two per-user launchd agents are installed on this Mac:

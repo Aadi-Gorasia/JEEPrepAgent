@@ -50,10 +50,16 @@ def index_modules(downloads: Path = DOWNLOADS) -> dict:
         modules.append({"subject": subject, "path": str(path), "name": path.name,
                         "pages": pages, "chapters": chapter_lines(cover)})
     result = {"generated_at": datetime.now(IST).isoformat(), "root": str(downloads), "modules": modules}
-    CATALOG.parent.mkdir(parents=True, exist_ok=True)
-    temporary = CATALOG.with_suffix(".tmp")
-    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False))
-    temporary.replace(CATALOG)
+    # The catalog is a disposable cache. A restricted/test environment must not
+    # make the primary packet scheduler fail merely because this private cache
+    # cannot be refreshed.
+    try:
+        CATALOG.parent.mkdir(parents=True, exist_ok=True)
+        temporary = CATALOG.with_suffix(".tmp")
+        temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False))
+        temporary.replace(CATALOG)
+    except OSError as exc:
+        result["catalog_cache_error"] = f"{type(exc).__name__}: {exc}"
     return result
 
 

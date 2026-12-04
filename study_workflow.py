@@ -276,6 +276,33 @@ def select_sample_math_homework(import_root: Path) -> tuple[list[dict], str]:
                 break
         if len(selected) == 2:
             return selected, "explicit same-chat two-sheet assignment"
+    # A single DPP may be posted, followed by its solution, then an explicit
+    # homework instruction. The solution is rejected and the one adjacent,
+    # clearly named Maths DPP is retained with the instruction as provenance.
+    for assignment in reversed(items):
+        if (assignment.status != "text_homework" or subject_of(assignment) != "Mathematics" or
+                not re.search(r"\bdpp\b", assignment.text, re.I)):
+            continue
+        prior = [by_chat[assignment.chat_id].get(assignment.message_id - offset) for offset in (1, 2, 3)]
+        sources = [source for source in prior if source and "dpp" in source.source_name.lower() and
+                   subject_of(source) == "Mathematics" and not KEY.search(source.source_name + " " + source.text)]
+        if len(sources) != 1:
+            continue
+        source = sources[0]
+        if (source.status not in ("downloaded", "duplicate") or not source.path or
+                source.path.suffix.lower() != ".pdf" or not source.path.is_file() or
+                not 0 <= (assignment.sent - source.sent).total_seconds() <= 3600):
+            continue
+        try:
+            with pymupdf.open(source.path) as pdf:
+                if (not pdf.is_pdf or pdf.needs_pass or not 1 <= pdf.page_count <= 20 or
+                        not all(page.get_text().strip() or page.get_images() or page.get_drawings() for page in pdf)):
+                    continue
+                count = pdf.page_count
+            return [{"item": source, "assignment": assignment, "source_pages": count,
+                     "sha256": hashlib.sha256(source.path.read_bytes()).hexdigest()}], "explicit same-chat DPP assignment"
+        except (OSError, RuntimeError, ValueError, pymupdf.FileDataError):
+            continue
     candidates = [entry for item in items_from_manifest(import_root)
                   if (entry := readable_math_homework(item)) is not None]
     # Prefer the smallest direct packet, then the most recent assignment.

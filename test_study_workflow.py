@@ -10,7 +10,10 @@ from unittest.mock import patch
 import pymupdf
 
 from agent_service import partial_submission, tick
-from study_workflow import Item, baseline_reconciliation, checked_day, explicit_key_reference, make_day, related_pdfs, resolved_tasks, sample_math_packet, sunday_report
+from study_workflow import (Item, baseline_reconciliation, checked_day,
+                            explicit_key_reference, make_day, related_pdfs,
+                            resolved_tasks, sample_math_packet,
+                            select_sample_math_homework, sunday_report)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -87,6 +90,30 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(packet.read_bytes(), original)
                 self.assertTrue(all(p.is_file() for p in paths))
             db.close()
+
+    def test_sample_rejects_failed_records_and_accepts_dpp_across_solution_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "BT Telegram Import"; root.mkdir()
+            source = root / "PnC DPP.pdf"
+            pdf=pymupdf.open(); pdf.new_page().insert_text((40,60),"PnC DPP: count the arrangements")
+            source.write_bytes(pdf.tobytes()); pdf.close()
+            db=sqlite3.connect(root/"manifest.sqlite3")
+            db.execute("CREATE TABLE messages(chat_id INTEGER,message_id INTEGER,chat_role TEXT,sent_at TEXT,text TEXT,source_name TEXT,destination TEXT,status TEXT)")
+            db.execute("INSERT INTO messages VALUES (2,680,'active_chat','2026-12-03T12:00:00+05:30','',?,?, 'downloaded')", (source.name,str(source)))
+            db.execute("INSERT INTO messages VALUES (2,681,'active_chat','2026-12-03T12:01:00+05:30','','PnC DPP solution.pdf',NULL,'text')")
+            db.execute("INSERT INTO messages VALUES (2,682,'active_chat','2026-12-03T12:02:00+05:30',?,'',NULL,'text_homework')", ("Maths HW Dpp 1, 2 all questions",))
+            db.execute("INSERT INTO messages VALUES (3,1,'older_2','2026-12-03T12:00:00+05:30','','',NULL,'failed')")
+            db.commit()
+            with patch("study_workflow.BASELINE_CHAT_COUNTS", {"active_chat": 3, "older_2": 1}):
+                gate=baseline_reconciliation(root)
+                self.assertFalse(gate["ready"])
+                self.assertEqual(gate["failed"],1)
+            db.execute("UPDATE messages SET status='text' WHERE status='failed'")
+            db.commit(); db.close()
+            selected, reason=select_sample_math_homework(root)
+            self.assertEqual(reason,"explicit same-chat DPP assignment")
+            self.assertEqual([entry["item"].message_id for entry in selected],[680])
+            self.assertEqual(selected[0]["assignment"].message_id,682)
 
     def test_nearby_topic_pdf_only_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as tmp:
