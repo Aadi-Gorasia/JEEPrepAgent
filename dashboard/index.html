@@ -29,6 +29,7 @@
   <section class="card"><h2>Where to find today’s packet</h2><code id="packet"></code><p class="sub">On iPad: Files → iCloud Drive → JEE Prep Workflow → Today’s Work → today’s date → Homework Packet.pdf. Save your annotated copy as Done/Homework Packet.pdf; leave the original untouched.</p></section>
   <p class="sub">Last updated: <span id="updated">—</span></p>
 </main><script>
+if (location.protocol === 'file:') location.replace('http://127.0.0.1:8765/');
 const icon = yes => `<span class="${yes ? 'good' : 'warn'}">${yes ? '● ready' : '● attention'}</span>`;
 function agentCard(agent) { const okay = agent.loaded && agent.last_exit_code === '0'; return `<article class="card"><h2>${agent.label.replace('com.aadigorasia.jeeprepagent.', '')}</h2><div class="value">${icon(okay)}</div><small>${agent.loaded ? `state: ${agent.state}; last exit: ${agent.last_exit_code}; runs: ${agent.runs}` : agent.detail}</small></article>`; }
 async function refresh() { try { const data = await (await fetch('/api/status', {cache:'no-store'})).json();
