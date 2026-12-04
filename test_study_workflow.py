@@ -17,6 +17,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(partial_submission({"results":[{"assessment":"blank"},{"assessment":"uncertain"}]}))
         self.assertFalse(partial_submission({"results":[{"assessment":"blank"}]}))
         self.assertFalse(partial_submission({"results":[{"assessment":"partial"}]}))
+
+    def test_11pm_checks_same_day_submission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"BT Telegram Import"; root.mkdir()
+            db=sqlite3.connect(root/"manifest.sqlite3")
+            db.execute("CREATE TABLE messages(chat_id INTEGER,message_id INTEGER,sent_at TEXT,text TEXT,source_name TEXT,destination TEXT,status TEXT)")
+            db.commit(); db.close()
+            workflow=Path(tmp)/"Workflow"; day=workflow/"Today’s Work"/"2026-12-05"/"Done"; day.mkdir(parents=True)
+            (day/"Homework Packet.pdf").write_bytes(b"submitted")
+            with patch("agent_service.checked_day", return_value={"results":[{"assessment":"correct"}]}) as checked:
+                result=tick(root,datetime.fromisoformat("2026-12-05T23:00:00+05:30"),workflow_root=workflow)
+            self.assertEqual(checked.call_args.args[1], date(2026,12,5))
+            self.assertEqual(result["actions"][-1]["at"],"23:00 IST")
     def test_sample_waits_for_all_chats_then_links_explicit_two_sheets_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "BT Telegram Import"; root.mkdir()

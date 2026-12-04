@@ -45,25 +45,30 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
         plan=make_day(import_root,now.date(),workflow_root=workflow)
         actions.append({"plan":now.date().isoformat(),"tasks":len(plan["tasks"])})
     yesterday=now.date()-timedelta(days=1)
+    # At 23:00 IST, review today's submitted packet. Earlier ticks keep the
+    # missed-work carry-forward and retry path for the previous day.
+    review_day=now.date() if now.time() >= time(23) else yesterday
     day_root=workflow / "Today’s Work" / yesterday.isoformat()
     packet=day_root / "Homework Packet.pdf"
     completed=day_root / "Done" / "Homework Packet.pdf"
-    report=workflow / "Report Card" / "Daily" / f"{yesterday.isoformat()}.json"
+    review_root=workflow / "Today’s Work" / review_day.isoformat()
+    review_completed=review_root / "Done" / "Homework Packet.pdf"
+    report=workflow / "Report Card" / "Daily" / f"{review_day.isoformat()}.json"
     if packet.is_file() and not completed.is_file():
         carry=workflow / "Working" / yesterday.isoformat() / "Homework Packet.pdf"
         if not carry.exists():
             carry.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(packet,carry)
             actions.append({"carried_forward":str(carry)})
-    if completed.is_file() and (not report.exists() or completed.stat().st_mtime>report.stat().st_mtime):
+    if review_completed.is_file() and (not report.exists() or review_completed.stat().st_mtime>report.stat().st_mtime):
         try:
-            reviewed=checked_day(import_root,yesterday,model,"http://127.0.0.1:11434",workflow)
-            actions.append({"checked":yesterday.isoformat(),"pages":len(reviewed["results"])})
+            reviewed=checked_day(import_root,review_day,model,"http://127.0.0.1:11434",workflow)
+            actions.append({"checked":review_day.isoformat(),"pages":len(reviewed["results"]),"at":"23:00 IST" if now.time() >= time(23) else "retry"})
             if partial_submission(reviewed):
-                carry=workflow / "Working" / yesterday.isoformat() / "Homework Packet.pdf"
+                carry=workflow / "Working" / review_day.isoformat() / "Homework Packet.pdf"
                 if not carry.exists():
                     carry.parent.mkdir(parents=True,exist_ok=True)
-                    shutil.copy2(completed,carry)
+                    shutil.copy2(review_completed,carry)
                     actions.append({"partial_to_working":str(carry)})
         except (RuntimeError,OSError,ValueError) as exc:
             actions.append({"check_pending":str(exc)})
