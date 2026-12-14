@@ -26,7 +26,7 @@ import pymupdf
 from telegram_collector import DEFAULT_ROOT
 
 IST = ZoneInfo("Asia/Kolkata")
-ICLOUD_WORKFLOW_ROOT = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "JEE Prep Workflow"
+WORKFLOW_ROOT = Path.home() / "Study" / "JEE Prep" / "Workflow"
 SUBJECTS = ("Physics", "Chemistry", "Mathematics")
 HW = re.compile(r"\b(hw|home\s*work|dpp|assignment|exercise|intext|questions?\s*(?:to\s*be\s*)?solved)\b", re.I)
 KEY = re.compile(r"\b(solution|answer\s*key|soln|solns)\b", re.I)
@@ -56,7 +56,13 @@ def items_from_manifest(import_root: Path) -> list[Item]:
     db = sqlite3.connect(f"file:{import_root / 'manifest.sqlite3'}?mode=ro", uri=True)
     try:
         role = "chat_role" if any(column[1] == "chat_role" for column in db.execute("PRAGMA table_info(messages)")) else "'' AS chat_role"
-        rows = db.execute(f"SELECT chat_id,message_id,sent_at,text,source_name,destination,status,{role} FROM messages WHERE status IN ('downloaded','duplicate','text_homework') ORDER BY sent_at,message_id").fetchall()
+        # Test/timetable notices are often classified as announcement media by
+        # the collector. Keep them available to the planner; is_task remains
+        # narrow so unrelated announcements never become homework.
+        # Retain announcement text as well as attachments. The timetable indexer
+        # pairs a caption with files sent immediately afterwards, and the planner
+        # needs Telegram test notices to build the seven-day revision window.
+        rows = db.execute(f"SELECT chat_id,message_id,sent_at,text,source_name,destination,status,{role} FROM messages WHERE status IN ('downloaded','duplicate','text_homework','text','skipped_nonstudy_media') ORDER BY sent_at,message_id").fetchall()
     finally:
         db.close()
     return [Item(int(a), int(b), datetime.fromisoformat(c).astimezone(IST), d or "", e or "", Path(f) if f else None, g, h or "") for a,b,c,d,e,f,g,h in rows]
@@ -100,13 +106,48 @@ def baseline_reconciliation(import_root: Path) -> dict:
 
 
 def workflow_location(workflow_root: Path | None = None) -> Path:
-    """Workflow artifacts sync through iCloud; originals and manifest remain local."""
-    return (workflow_root or ICLOUD_WORKFLOW_ROOT).expanduser().resolve()
+    """Keep workflow files on the Mac; the Tailscale dashboard serves them to iPad."""
+    return (workflow_root or WORKFLOW_ROOT).expanduser().resolve()
+
+
+def _reviewable_packet_sidecar(packet: Path, day: date) -> bool:
+    """Only adopt an existing alternate PDF when its immutable review map is intact."""
+    sidecar = packet.with_suffix(".json")
+    try:
+        plan = json.loads(sidecar.read_text())
+        baseline = Path(plan["baseline_path"])
+        workflow = packet.parents[2]
+        copies = [packet, packet.parent / "Done" / packet.name,
+                  workflow / "Working" / day.isoformat() / packet.name]
+        if (plan.get("day") != day.isoformat()
+                or not isinstance(plan.get("tasks"), list) or not plan["tasks"]
+                or not isinstance(plan.get("questions"), list) or not plan["questions"]
+                or plan.get("warnings") or not baseline.is_file()
+                or not any(copy.is_file() for copy in copies)):
+            return False
+        if any(task.get("unresolved") for task in plan["tasks"]):
+            return False
+        return hashlib.sha256(baseline.read_bytes()).hexdigest() == plan.get("baseline_sha256")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def managed_packet_for_day(workflow_root: Path | None, day: date) -> Path:
+    """Choose the day's reviewable packet without replacing legacy/user files."""
+    day_root = workflow_location(workflow_root) / "Today’s Work" / day.isoformat()
+    standard = day_root / "Homework Packet.pdf"
+    candidates = [standard, *(path.with_suffix(".pdf") for path in sorted(day_root.glob("*.json"))
+                              if path.name != standard.with_suffix(".json").name)]
+    for packet in candidates:
+        if _reviewable_packet_sidecar(packet, day):
+            return packet
+    return standard
 
 
 def subject_of(item: Item) -> str | None:
     blob = (item.text + " " + item.source_name + " " + (str(item.path) if item.path else "")).lower()
-    hits = [name for name, forms in {"Physics": ("physics", "phy", "fluid", "elasticity"), "Chemistry": ("chemistry", "chem", "iupac", "equilibrium"), "Mathematics": ("maths", "mathematics", "pnc", "quadratic", "sequence")}.items() if any(re.search(r"\b" + re.escape(f) + r"\b", blob) for f in forms)]
+    hits = [name for name, forms in {"Physics": ("physics", "phy", "fluid", "elasticity", "viscosity"), "Chemistry": ("chemistry", "chem", "iupac", "equilibrium", "nitrogen", "pnictogen")}.items() if any(re.search(r"\b" + re.escape(f) + r"\b", blob) for f in forms)]
+    hits += [name for name, forms in {"Mathematics": ("maths", "mathematics", "pnc", "quadratic", "sequence")}.items() if any(re.search(r"\b" + re.escape(f) + r"\b", blob) for f in forms)]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -115,11 +156,20 @@ def is_task(item: Item) -> bool:
         return True
     if not item.path or item.path.suffix.lower() != ".pdf":
         return False
+    # A lecture note can contain many "exercise" references. It is revision
+    # material, not an assignment unless the Telegram caption itself assigns it.
+    if re.search(r"lecture|notes?|handout|theory", item.source_name, re.I):
+        return bool(HW.search(item.text)) and not KEY.search(item.source_name)
     return bool(HW.search(item.text + " " + item.source_name)) and not KEY.search(item.source_name)
 
 
 def tokens(value: str) -> set[str]:
     return {x for x in re.findall(r"[a-z]{3,}", value.lower()) if x not in STOP}
+
+
+_RELATED_PDF_ITEMS: list[Item] | None = None
+_RELATED_PDF_ROWS: list[tuple[Item, set[str], str, str | None]] = []
+_RELATED_PDF_RESULTS: dict[str, list[Item]] = {}
 
 
 def related_pdfs(task: Item, available: list[Item]) -> list[Item]:
@@ -128,21 +178,55 @@ def related_pdfs(task: Item, available: list[Item]) -> list[Item]:
     Filename guesses are deliberately conservative; unresolved references stay
     visible in the packet so the student does not get the wrong chapter.
     """
+    global _RELATED_PDF_ITEMS, _RELATED_PDF_ROWS, _RELATED_PDF_RESULTS
+    if _RELATED_PDF_ITEMS is not available:
+        rows = []
+        for candidate in available:
+            if not candidate.path or candidate.path.suffix.lower() != ".pdf":
+                continue
+            location = " ".join(candidate.path.parts).lower()
+            candidate_name = candidate.source_name.lower()
+            if (not candidate.path.is_file() or KEY.search(candidate.source_name)
+                    or re.search(r"lecture\s*notes|solutions?\s*(?:and|&)\s*keys|tests?\s*and\s*pyqs", location)
+                    or re.search(r"\b(lecture|notes|solution|answer\s*key|soln)\b", candidate.source_name, re.I)):
+                continue
+            rows.append((candidate, tokens(candidate.source_name + " " + candidate.text),
+                         candidate_name, subject_of(candidate)))
+        _RELATED_PDF_ITEMS = available
+        _RELATED_PDF_ROWS = rows
+        _RELATED_PDF_RESULTS = {}
+    if task.key in _RELATED_PDF_RESULTS:
+        return _RELATED_PDF_RESULTS[task.key]
+
     topic = tokens(task.text)
     same_subject = subject_of(task)
+    explicit_kind = ("dpp" if re.search(r"\bfrom\s+dpp\b|\bdpp\s*[-#]?\s*\d+", task.text, re.I)
+                     else "module" if re.search(r"\bfrom\s+module\b", task.text, re.I)
+                     else "")
     found = []
-    for candidate in available:
-        if candidate.key == task.key or not candidate.path or candidate.path.suffix.lower() != ".pdf":
+    for candidate, candidate_terms, candidate_name, candidate_subject in _RELATED_PDF_ROWS:
+        if candidate.key == task.key:
             continue
-        if not candidate.path.is_file() or KEY.search(candidate.source_name):
+        # Never use lecture notes, answer/solution folders, or review material
+        # as a proxy for an assigned worksheet. These files were previously
+        # selected just because their OCR happened to mention the same chapter.
+        if same_subject and candidate_subject not in (same_subject, None):
             continue
-        if same_subject and subject_of(candidate) not in (same_subject, None):
+        if explicit_kind == "module" and re.search(r"\bdpp\b", candidate_name):
+            continue
+        if explicit_kind == "dpp" and "dpp" not in candidate_name:
             continue
         delta = abs((candidate.sent - task.sent).total_seconds())
-        shared = topic & tokens(candidate.source_name + " " + candidate.text)
-        if delta <= 3600 and (len(shared) >= 1 or (same_subject and len(topic) == 0 and delta <= 300)):
+        shared = topic & candidate_terms
+        # Homework captions are frequently terse (“Maths HW from DPP”) while
+        # the chapter exists only in the PDF sent seconds later. In the same
+        # subject, a PDF within five minutes is a direct attachment candidate
+        # even when the caption and filename share no chapter token.
+        if delta <= 3600 and (len(shared) >= 1 or (same_subject and delta <= 300)):
             found.append(candidate)
-    return sorted(found, key=lambda x: (abs((x.sent-task.sent).total_seconds()), x.key))[:3]
+    result = sorted(found, key=lambda x: (abs((x.sent-task.sent).total_seconds()), x.key))[:3]
+    _RELATED_PDF_RESULTS[task.key] = result
+    return result
 
 
 def resolved_tasks(items: list[Item], day: date, backlog_limit: int = 1) -> tuple[list[Item], list[Item], dict[str,list[Item]]]:
@@ -175,9 +259,20 @@ def previously_planned(workflow_root: Path) -> set[str]:
 
 def save_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
+    # Different launchd jobs publish planner and review status at the same
+    # time. A shared fixed .tmp name lets one writer remove another's file.
+    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
 
 
 def save_new_atomic(path: Path, data: bytes) -> bool:
@@ -445,6 +540,11 @@ def render_packet(items: list[Item], attached: dict[str,list[Item]], day: date, 
         for source in attached[task.key]:
             if source.key in source_ids:
                 continue
+            location = " ".join(source.path.parts).lower() if source.path else ""
+            if (not source.path or re.search(r"lecture\s*notes|solutions?\s*(?:and|&)\s*keys|tests?\s*and\s*pyqs", location)
+                    or re.search(r"\b(lecture|notes|solution|answer\s*key|soln)\b", source.source_name, re.I)):
+                warnings.append(f"{source.key}: excluded non-homework source")
+                continue
             source_ids.add(source.key)
             try:
                 with pymupdf.open(source.path) as original:
@@ -603,7 +703,14 @@ def checked_day(import_root: Path, day: date, model: str, base: str, workflow_ro
                 continue
             mapping=next((x for x in plan["sources"] if x["pages"][0]<=i+1<=x["pages"][1]),None)
             # `pages[0]` is the one-based packet page where this source begins.
-            source_page = i + 2 - mapping["pages"][0] if mapping else None
+            if mapping:
+                packet_offset = i + 1 - mapping["pages"][0]
+                exact_pages = mapping.get("source_pages")
+                source_page = (exact_pages[packet_offset]
+                               if isinstance(exact_pages, list) and 0 <= packet_offset < len(exact_pages)
+                               else i + 2 - mapping["pages"][0])
+            else:
+                source_page = None
             key_reference = (explicit_key_reference(answer_keys, mapping["id"], source_page)
                              if mapping and source_page is not None else None)
             original_img=page_png(source[i]); work_img=page_png(work[i])
@@ -663,7 +770,7 @@ def render_report_pdf(report: dict, output: Path, title: str) -> None:
     lines=[]
     if "results" in report:
         for result in report["results"]:
-            lines.extend([f"Page {result['page']}: {result['assessment']}",result.get("feedback","")])
+            lines.extend([f"Page {result['page']} | Q{result.get('number', '?')} | {result['assessment']}",result.get("feedback","")])
     else:
         lines=report["lines"]
     for line in lines:
@@ -702,7 +809,7 @@ def main() -> None:
     p.add_argument("command",choices=["plan","check","weekly","model-status","vision-self-test"])
     p.add_argument("--date",type=date.fromisoformat,default=datetime.now(IST).date())
     p.add_argument("--import-root",type=Path,default=DEFAULT_ROOT)
-    p.add_argument("--workflow-root",type=Path,default=ICLOUD_WORKFLOW_ROOT)
+    p.add_argument("--workflow-root",type=Path,default=WORKFLOW_ROOT)
     p.add_argument("--backlog-limit",type=int,default=1)
     p.add_argument("--model",default="gemma4:12b-mlx")
     p.add_argument("--ollama-url",default="http://127.0.0.1:11434")

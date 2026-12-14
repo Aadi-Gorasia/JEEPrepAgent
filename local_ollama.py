@@ -127,7 +127,7 @@ class OllamaClient:
                        json.dumps(schema, separators=(",", ":"))}
             if images:
                 message["images"] = [base64.b64encode(img).decode("ascii") for img in images]
-            payload = {"model": model, "stream": False, "think": False,
+            payload = {"model": model, "stream": True, "think": False,
                        "options": {"temperature": 0, "num_predict": max_predict, "num_ctx": 8192},
                        "messages": [message]}
             if constrained:
@@ -141,7 +141,36 @@ class OllamaClient:
                     if remaining <= 0:
                         raise TimeoutError("Local model time budget exhausted")
                     with urllib.request.urlopen(request, timeout=remaining) as response:
-                        raw = response.read(MAX_RESPONSE_BYTES + 1)
+                        # Ollama's non-streaming response can keep a socket read
+                        # alive far beyond the intended timeout while the model
+                        # generates. Read NDJSON chunks and shrink the socket
+                        # timeout against one monotonic deadline on every line.
+                        chunks = []
+                        total = 0
+                        sock = response.fp.raw._sock
+                        while True:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError("Local model response exceeded its wall-clock budget")
+                            sock.settimeout(remaining)
+                            line = response.readline(MAX_RESPONSE_BYTES - total + 1)
+                            if not line:
+                                break
+                            total += len(line)
+                            if total > MAX_RESPONSE_BYTES:
+                                raise LocalModelError("Ollama response exceeded 2 MB")
+                            try:
+                                event = json.loads(line)
+                            except (ValueError, TypeError) as exc:
+                                raise LocalModelError("Ollama returned an invalid streaming response") from exc
+                            if event.get("error"):
+                                raise LocalModelError(f"Ollama stream error: {str(event['error'])[:250]}")
+                            content = event.get("message", {}).get("content", "")
+                            if content:
+                                chunks.append(content)
+                            if event.get("done"):
+                                break
+                        raw = "".join(chunks).encode("utf-8")
             except urllib.error.HTTPError as exc:
                 try:
                     detail = exc.read(1024).decode("utf-8", "replace")
@@ -158,8 +187,7 @@ class OllamaClient:
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise LocalModelError("Ollama response exceeded 2 MB")
             try:
-                content = json.loads(raw)["message"]["content"]
-                answer = _json_object(content)
+                answer = _json_object(raw.decode("utf-8"))
                 _validate(answer, schema)
                 return answer
             except (ValueError, KeyError, TypeError) as exc:

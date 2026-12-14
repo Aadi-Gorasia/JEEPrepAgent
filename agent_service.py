@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from study_workflow import (DEFAULT_ROOT, ICLOUD_WORKFLOW_ROOT, checked_day, make_day,
+from study_workflow import (DEFAULT_ROOT, WORKFLOW_ROOT, checked_day, make_day,
                             sample_math_packet, sunday_report, workflow_location)
 from material_catalog import index_modules
 from academic_planner import write_plan
@@ -88,7 +88,7 @@ def tick(import_root: Path, now: datetime, model: str="gemma4:12b-mlx", workflow
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--import-root",type=Path,default=DEFAULT_ROOT)
-    p.add_argument("--workflow-root",type=Path,default=ICLOUD_WORKFLOW_ROOT)
+    p.add_argument("--workflow-root",type=Path,default=WORKFLOW_ROOT)
     p.add_argument("--not-before-date",type=date.fromisoformat,default=None,
                    help="Do not generate a packet before this IST date.")
     p.add_argument("--model",default="gemma4:12b-mlx")

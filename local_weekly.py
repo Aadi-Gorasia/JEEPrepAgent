@@ -41,8 +41,13 @@ def weekly_report(workflow_root: Path, sunday: date, roles) -> dict:
             daily.append(json.loads(path.read_text()))
     rows = [row for report in daily for row in report.get("results", [])]
     counts = Counter(row.get("assessment", "uncertain") for row in rows)
+    worked_days = sum(any(r.get("attempted") or r.get("assessment") in {"correct", "incorrect", "partial"}
+                          for r in d.get("results", [])) for d in daily)
+    awaiting_days = sum(d.get("status") == "awaiting_work" for d in daily)
     summary = {"week_start": days[0].isoformat(), "week_end": sunday.isoformat(),
-               "days_with_work": len(daily),
+               "days_with_work": worked_days,
+               "days_with_reports": len(daily),
+               "days_awaiting_submission": awaiting_days,
                "counts": {verdict: counts[verdict] for verdict in VERDICTS},
                "total_reviewed_questions": len(rows),
                "subjects": dict(Counter(row.get("subject", "Unknown") for row in rows))}
@@ -58,7 +63,7 @@ def weekly_report(workflow_root: Path, sunday: date, roles) -> dict:
         prose = roles.ask("reporter", prompt, REPORT_SCHEMA)
         if not all(isinstance(prose.get(key), str) for key in REPORT_SCHEMA["required"]):
             raise ValueError("Invalid local report response")
-    except (OSError, ValueError, KeyError, TimeoutError) as exc:
+    except (OSError, RuntimeError, ValueError, KeyError, TimeoutError) as exc:
         prose = {"strengths": "Insufficient verified work for a model summary.",
                  "focus": "Review uncertain questions and missing days.",
                  "next_week": "Continue the assigned work; add clear annotations for each question."}
@@ -68,7 +73,8 @@ def weekly_report(workflow_root: Path, sunday: date, roles) -> dict:
     save_atomic(target, json.dumps(result, indent=2, ensure_ascii=False).encode())
     doc = pymupdf.open(); page = doc.new_page(); y = 48
     lines = [f"JEE progress | {days[0]} to {sunday}",
-             f"Days with reviewed work: {len(daily)}/7",
+             f"Nightly reports: {len(daily)}/7 | Days with work submitted: {worked_days}/7",
+             f"Days awaiting a submission: {awaiting_days}",
              f"Questions reviewed: {len(rows)}",
              "Correct: {correct}  Incorrect: {incorrect}  Partial: {partial}  Uncertain: {uncertain}".format(**summary["counts"]),
              "Uncertain questions are not graded.", ""]

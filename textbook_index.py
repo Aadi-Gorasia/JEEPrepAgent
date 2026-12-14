@@ -1,7 +1,7 @@
 """Read-only source indexing for BT modules; every lookup remains a candidate.
 
-The PDFs stay in Downloads. The SQLite index contains extracted text and source
-hashes so a separate local vision model can verify rendered question pages.
+The SQLite index contains extracted text and source hashes so a separate local
+vision model can verify rendered question pages. Module originals stay in place.
 """
 
 from __future__ import annotations

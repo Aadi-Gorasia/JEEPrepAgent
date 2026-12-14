@@ -218,7 +218,9 @@ async def discover(args):
     from telethon import TelegramClient
 
     config = load_config()
-    client = TelegramClient(str(SESSION_PATH), config["api_id"], config["api_hash"])
+    client = TelegramClient(str(SESSION_PATH), config["api_id"], config["api_hash"],
+                            timeout=15, request_retries=1, connection_retries=1,
+                            retry_delay=1, auto_reconnect=False)
     await client.connect()
     if not await client.is_user_authorized():
         await client.disconnect()
@@ -284,7 +286,12 @@ async def _collect(args):
     groups = configured_chats(config)
     root = args.output.expanduser().resolve()
     db = database(root / "manifest.sqlite3")
-    client = TelegramClient(str(SESSION_PATH), config["api_id"], config["api_hash"], flood_sleep_threshold=60)
+    # Fail fast during network outages. The import is checkpointed message by
+    # message, so a later scheduled pass can safely resume from the last item.
+    client = TelegramClient(str(SESSION_PATH), config["api_id"], config["api_hash"],
+                            timeout=15, request_retries=1, connection_retries=1,
+                            retry_delay=1, auto_reconnect=False,
+                            flood_sleep_threshold=0)
     try:
         await client.connect()
     except sqlite3.OperationalError:

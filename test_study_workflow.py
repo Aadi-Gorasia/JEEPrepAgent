@@ -12,11 +12,37 @@ import pymupdf
 from agent_service import partial_submission, tick
 from study_workflow import (Item, baseline_reconciliation, checked_day,
                             explicit_key_reference, make_day, related_pdfs,
+                            managed_packet_for_day,
                             resolved_tasks, sample_math_packet,
                             select_sample_math_homework, sunday_report)
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_active_packet_adopts_valid_exam_mod_without_replacing_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workflow = Path(tmp) / "workflow"
+            day = date(2026, 12, 5)
+            folder = workflow / "Today’s Work" / day.isoformat()
+            folder.mkdir(parents=True)
+            legacy = folder / "Homework Packet.pdf"
+            exam = folder / "Exam-Focused Homework Modification.pdf"
+            doc = pymupdf.open(); doc.new_page()
+            legacy.write_bytes(doc.tobytes()); exam.write_bytes(doc.tobytes()); doc.close()
+            legacy.with_suffix(".json").write_text(json.dumps({"day": day.isoformat(), "tasks": []}))
+            baseline = Path(tmp) / "Original.pdf"
+            doc = pymupdf.open(); doc.new_page(); baseline.write_bytes(doc.tobytes()); doc.close()
+            import hashlib
+            exam.with_suffix(".json").write_text(json.dumps({
+                "day": day.isoformat(), "tasks": [{"id": "test", "question_numbers": [1]}],
+                "questions": [{"id": "test:1"}], "warnings": [],
+                "baseline_path": str(baseline),
+                "baseline_sha256": hashlib.sha256(baseline.read_bytes()).hexdigest()}))
+            self.assertEqual(managed_packet_for_day(workflow, day), exam.resolve())
+            self.assertTrue(legacy.is_file())  # adoption leaves the existing packet untouched
+            working = workflow / "Working" / day.isoformat() / exam.name
+            working.parent.mkdir(parents=True); exam.replace(working)
+            self.assertEqual(managed_packet_for_day(workflow, day), exam.resolve())
+
     def test_full_day_simulation_creates_packet_routes_partial_and_weekly_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"import"; root.mkdir(); workflow=Path(tmp)/"workflow"

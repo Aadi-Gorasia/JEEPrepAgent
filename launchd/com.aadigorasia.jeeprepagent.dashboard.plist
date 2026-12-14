@@ -5,6 +5,7 @@
   <key>ProgramArguments</key><array>
     <string>/Users/aadigorasia/Projects/Code/JEEPrepAgent/.venv/bin/python</string>
     <string>/Users/aadigorasia/Projects/Code/JEEPrepAgent/dashboard_server.py</string>
+    <string>--host</string><string>100.110.236.62</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/aadigorasia/Projects/Code/JEEPrepAgent</string>
   <key>RunAtLoad</key><true/>

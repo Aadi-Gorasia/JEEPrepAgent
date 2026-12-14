@@ -63,6 +63,24 @@ class LocalReviewTests(unittest.TestCase):
                                  client=FakeClient([OBS, SOLVE, {**VERIFY, "final_answer": "3"}]))
         self.assertEqual(result["assessment"], "uncertain")
 
+    def test_explicitly_unfinished_work_cannot_be_marked_complete(self):
+        partial_observation = {**OBS, "student_answer": "None of these",
+                               "student_work": "Selection count=150. Still need to account for arranging the 7 letters."}
+        result = review_question(b"q", b"w", subject="Mathematics", question_id="Q1",
+                                 client=FakeClient([partial_observation, SOLVE, VERIFY]))
+        self.assertEqual(result["assessment"], "partial")
+        self.assertIn("unfinished", result["feedback"])
+        decision = completion_decision([result], ["Q1"], file_stable=True)
+        self.assertFalse(decision["complete"])
+        self.assertEqual(decision["missing_question_ids"], ["Q1"])
+
+    def test_uncertain_and_partial_attempts_stay_incomplete(self):
+        for assessment in ("partial", "uncertain"):
+            row = {**OBS, "question_id": "Q1", "assessment": assessment}
+            result = completion_decision([row], ["Q1"], file_stable=True)
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["missing_question_ids"], ["Q1"])
+
     def test_partial_or_unreadable_attempt_never_autocompletes(self):
         client = FakeClient([{**OBS, "handwriting_legible": False}])
         row = review_question(b"q", b"w", subject="Mathematics", question_id="Q1", client=client)

@@ -136,6 +136,17 @@ def review_question(question_png: bytes, work_png: bytes, *, subject: str,
                 result["assessment"] = verifier["assessment"]
             else:
                 result["feedback"] = "Independent solutions or visible evidence did not agree reliably; review this question manually."
+            # Models can over-credit a promising setup as a finished solution.
+            # Explicit continuation language is direct evidence that the work
+            # is incomplete, even when the verifier mistakenly says "correct".
+            unfinished = re.search(
+                r"\b(still need to|need to finish|unfinished|not finished|incomplete|"
+                r"yet to (?:finish|complete)|remaining steps?|continue this)\b",
+                " ".join((result["student_work"], result["observation_evidence"],
+                          result["verifier_evidence"])), re.I)
+            if unfinished:
+                result["assessment"] = "partial"
+                result["feedback"] = "Your notes show this solution is still unfinished; continue it in Working."
     except (LocalReviewError, LocalModelError, OSError, TimeoutError, ValueError, KeyError) as exc:
         result["feedback"] = f"Local review pending: {type(exc).__name__}: {exc}"
     return result
@@ -143,14 +154,15 @@ def review_question(question_png: bytes, work_png: bytes, *, subject: str,
 
 def completion_decision(reviews: list[dict], expected_question_ids: list[str], *,
                         file_stable: bool) -> dict:
-    """Completion means all assigned questions were attempted, not correct.
+    """Completion requires a stable attempt with a resolved complete/incorrect verdict.
 
     Stability must be established by the iCloud watcher outside this module;
     a changed PDF or one successful model call alone never marks completion.
     """
     expected = set(expected_question_ids)
     observed = {str(row.get("question_id")): row for row in reviews}
-    missing = sorted(q for q in expected if not observed.get(q, {}).get("attempted"))
+    missing = sorted(q for q in expected if not observed.get(q, {}).get("attempted") or
+                     observed.get(q, {}).get("assessment") not in {"correct", "incorrect"})
     ready = bool(file_stable and expected and len(expected) == len(expected_question_ids) and not missing and
                  all(observed[q].get("handwriting_legible") is True and
                      observed[q].get("observation_evidence", "").strip() for q in expected))
