@@ -440,7 +440,7 @@ def _manual_action_worker(action_id: str, action: str, requested_day: date | Non
     try:
         workflow = workflow_location()
         if action == "generate_packet":
-            from local_pipeline import OllamaRoles, build_daily_packet
+            from nightly_service import requested_packet
             from textbook_index import MODULES, build_index
 
             day = requested_day
@@ -459,9 +459,8 @@ def _manual_action_worker(action_id: str, action: str, requested_day: date | Non
                 save_atomic(index_complete, json.dumps(indexed, indent=2).encode())
             _save_action(action_id, stage="Mapping homework and building packet",
                          message="Matching recent homework, DPPs, timetable and test revision…")
-            result = build_daily_packet(
-                DEFAULT_ROOT, day, workflow, index_path,
-                OllamaRoles(), archive_root=STATE_ROOT)
+            result = requested_packet(day, workflow_root=workflow, state_root=STATE_ROOT,
+                                      import_root=DEFAULT_ROOT)
             packet_path = result.get("packet")
             packet_exists = bool(packet_path and Path(packet_path).is_file())
             good_states = {"created", "existing", "recovered", "done"}

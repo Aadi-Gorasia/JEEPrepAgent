@@ -856,6 +856,7 @@ def archive_practice_pages(items: list[Item], subject: str, chapter: str,
         if examined_pdfs > 8:
             break
         try:
+            file_sha = digest(item.path)
             with pymupdf.open(item.path) as pdf:
                 # Telegram can store the same worksheet more than once with
                 # different PDF metadata and therefore different byte hashes.
@@ -868,7 +869,7 @@ def archive_practice_pages(items: list[Item], subject: str, chapter: str,
                 if normalized_pdf_text:
                     content_key = hashlib.sha256(normalized_pdf_text.encode()).hexdigest()
                 else:
-                    content_key = digest(item.path)
+                    content_key = file_sha
                 if content_key in seen_pdf_content:
                     continue
                 seen_pdf_content.add(content_key)
@@ -892,7 +893,7 @@ def archive_practice_pages(items: list[Item], subject: str, chapter: str,
                     # pass for those image-only pages when readable questions
                     # in the same source can satisfy the practice quota.
                     if (has_searchable_text and len(text.strip()) < 150
-                            and digest(item.path) not in {
+                            and file_sha not in {
                                 "857de89452ab8437196f11429d5fb16e51fcbda4049362c0efe30739204a9b16",
                                 "cae19072ae78b74f9491cfc65864ffd28f11ef472436b8c34d3d6be9dea0c5f5",
                                 "d14d7b7bde6f45383627df4823d324054383213961d8cb8bfcb22dec14558d61",
@@ -901,12 +902,12 @@ def archive_practice_pages(items: list[Item], subject: str, chapter: str,
                         continue
                     entry = {"kind": "archive", "id": f"{item.key}:p{page_number}",
                              "path": str(item.path), "source_pages": [page_number],
-                             "sha256": digest(item.path)}
+                             "sha256": file_sha}
                     if len(text) >= 150:
                         boxes = _text_question_crops(page, limit=1000)
                         boxes = [box for box in boxes if question_history_key(
                             entry, page_number, box["number"]) not in already_asked]
-                    elif roles is not None or digest(item.path) in {
+                    elif roles is not None or file_sha in {
                             "daffc52a7c9686ee69193f340acfa25b940796c1b38ced75586b70af7e1f92a4",
                             "cae19072ae78b74f9491cfc65864ffd28f11ef472436b8c34d3d6be9dea0c5f5",
                             "d14d7b7bde6f45383627df4823d324054383213961d8cb8bfcb22dec14558d61",
@@ -1613,10 +1614,6 @@ def _whole_sheet_crops(entry: dict, exercise: str, roles, *, limit: int = 30,
                                  "question_boxes": boxes,
                                  "link_evidence": "Question page and boundaries manually checked against the exact local PDF digest."})
         return selected, problems
-    if roles is None:
-        # A dry run may still use digest-bound reviewed maps above, but cannot
-        # inspect any other scanned page without the local vision role.
-        return selected, problems
     with pymupdf.open(path) as pdf:
         # Stop once the requested number of verified questions has been found.
         for page_num in entry["source_pages"]:
@@ -1641,6 +1638,8 @@ def _whole_sheet_crops(entry: dict, exercise: str, roles, *, limit: int = 30,
             # Do not ask vision to rediscover question regions that are already
             # readable in PDF text but exhausted by the no-repeat ledger.
             if had_readable_questions:
+                continue
+            if roles is None:
                 continue
             heading = " ".join(pdf[page_num-1].get_text().splitlines()[:5])
             if re.search(r"answer\s*key|\bsolutions?\b|\bhints?\b", heading, re.I):
@@ -1679,10 +1678,89 @@ def _whole_sheet_crops(entry: dict, exercise: str, roles, *, limit: int = 30,
     return selected, problems
 
 
+def reviewed_test_chapter_plan(task: Item, items: list[Item], index_path: Path,
+                               roles, already_asked: set[str]) -> dict | None:
+    """Use verified module chapter spans when OCR headings fail retrieval.
+
+    Spans are bound to the exact source digest. Physics shares a larger chapter,
+    so only questions with surface tension evidence are eligible.
+    """
+    topic = assessment_topic(task)
+    subject = subject_of(task)
+    scopes = {
+        "Chemistry": (r"\bionic\s+equilibrium\b", "9682853d0e69ce65207ed8a46615c0ed36aad1d6420ec4371b964ae8d411023b", 145, 167),
+        "Mathematics": (r"\bbinomial\s+theorem\b", "05d56e5db18a06e39166271d31f8abb2ca140bc6c61e199a0085a48e5c1424ae", 151, 167),
+        "Physics": (r"\bsurface\s+tension\b", "54f3548c4befb3baad3614b69ba6e02a500e3c34d85b909a6e3f61109d7c41a2", 74, 94),
+    }
+    if subject not in scopes:
+        return None
+    pattern, sha, first, last = scopes[subject]
+    if not re.search(pattern, topic, re.I):
+        return None
+    try:
+        with sqlite3.connect(f"file:{Path(index_path).expanduser()}?mode=ro", uri=True) as db:
+            row = db.execute("SELECT path FROM modules WHERE subject=? AND sha256=?", (subject, sha)).fetchone()
+        if not row or not Path(row[0]).is_file() or digest(Path(row[0])) != sha:
+            return None
+        path = Path(row[0])
+        seen = set(already_asked)
+        module = []
+        with pymupdf.open(path) as pdf:
+            for number in range(first, min(last, pdf.page_count) + 1):
+                page = pdf[number - 1]
+                boxes = [b for b in _text_question_crops(page, limit=100) if 0 < b["number"] < 100]
+                if subject == "Physics":
+                    def relevant(box):
+                        x0, y0, x1, y1 = box["bbox"]
+                        rect = pymupdf.Rect(x0*page.rect.width, y0*page.rect.height,
+                                            x1*page.rect.width, y1*page.rect.height)
+                        text = page.get_text(clip=rect)
+                        return (bool(re.search(r"surface\s*(tension|energy|area)|capillar|soap\s*(bubble|film)|liquid\s*(drop|film)|angle of contact|droplet|rain\s*drop", text, re.I))
+                                and not re.search(r"longitudinal stress|young.s modulus|shear modulus", text, re.I))
+                    boxes = [box for box in boxes if relevant(box)]
+                boxes = _fresh_boxes({"sha256": sha}, boxes, seen, number)
+                if boxes:
+                    module.append({"kind": "textbook", "id": f"{path.name}:p{number}:test",
+                                   "path": str(path), "source_pages": [number], "sha256": sha,
+                                   "chapter": topic, "question_boxes": boxes,
+                                   "link_evidence": "Digest checked against reviewed chapter span; question regions extracted from source text."})
+        practice = []
+        if subject == "Mathematics":
+            dpp_sha = "2dae3a6f132e25660cfa4c045c17b797775db26009908aa62721265515c32941"
+            for item in items:
+                if item.path and item.path.is_file() and "binomial" in item.source_name.lower() and "dpp" in item.source_name.lower() and digest(item.path) == dpp_sha:
+                    practice, _ = _whole_sheet_crops({"kind": "telegram", "id": item.key, "path": str(item.path),
+                        "source_pages": [2, 3, 4, 5], "sha256": dpp_sha, "chapter": topic},
+                        "Binomial DPP", roles, limit=10, already_asked=seen)
+                    break
+        practice_count = sum(len(s["question_boxes"]) for s in practice)
+        remaining = max(10, 20 - practice_count)
+        chosen = []
+        for source in module:
+            if remaining <= 0:
+                break
+            boxes = source["question_boxes"][:remaining]
+            chosen.append({**source, "question_boxes": boxes})
+            remaining -= len(boxes)
+        if remaining > 0:
+            return None
+        fallback = None if practice_count >= 8 else (
+            "No sufficiently large fresh matching DPP was verified; additional chapter-matched module questions are used.")
+        return {"task": task, "subject": subject, "chapter": topic, "exercise": "Test revision",
+                "sources": chosen + practice, "unresolved": [], "fallback": fallback,
+                "question_numbers": [], "minutes_per_question": 3}
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return None
+
+
 def source_plan(task: Item, items: list[Item], index_path: Path, roles,
                 *, max_source_pages: int = 25,
                 already_asked: set[str] | None = None) -> dict:
     already_asked = already_asked if already_asked is not None else set()
+    if task.status == "test_review":
+        reviewed = reviewed_test_chapter_plan(task, items, index_path, roles, already_asked)
+        if reviewed:
+            return reviewed
     historical_dpp = explicit_dpp_pages(task, items)
     if historical_dpp:
         item, pages = historical_dpp
@@ -2083,7 +2161,7 @@ def source_plan(task: Item, items: list[Item], index_path: Path, roles,
 
 def source_category(source: dict) -> str:
     path = str(source.get("path", ""))
-    if re.search(r"\bdpp\b", path, re.I):
+    if re.search(r"\bdpp\b", Path(path).name, re.I):
         return "dpp"
     if source.get("kind") == "textbook" or re.search(r"module|exercise", path, re.I):
         return "module"
@@ -2115,7 +2193,8 @@ def _cover(document: pymupdf.Document, day: date, plans: list[dict], note: dict)
     page.insert_text((49, 131), day.strftime("%A  |  %d %B %Y"), fontsize=17,
                      fontname="helv", color=(0.91, 0.94, 0.97))
     tests = context.get("telegram_test_notices", [])
-    nearest = next((test for test in tests if str(test.get("deadline", "")) >= day.isoformat()), None)
+    nearest = min((test for test in tests if str(test.get("deadline", "")) >= day.isoformat()),
+                  key=lambda test: test["deadline"], default=None)
     badge = f"TEST PREP  ·  {nearest['title']}  ·  {nearest['deadline']}" if nearest else "DAILY PRACTICE"
     page.draw_rect(pymupdf.Rect(360, 145, 550, 163), color=teal, fill=teal)
     page.insert_text((369, 158), badge[:31], fontsize=7.5, fontname="hebo", color=(1, 1, 1))
@@ -2318,10 +2397,7 @@ def render_day(plans: list[dict], day: date, note: dict) -> tuple[bytes, dict]:
                                   "history_key": question_history_key(
                                       entry, entry["source_pages"][0], crop["number"]),
                                   "previously_assigned": False,
-                                  "source_category": ("dpp" if re.search(r"\bdpp\b", entry.get("path", ""), re.I)
-                                                      else "module" if entry.get("kind") == "textbook" or
-                                                      re.search(r"module|exercise", entry.get("path", ""), re.I)
-                                                      else "archive" if entry.get("kind") == "archive" else "other"),
+                                  "source_category": source_category(entry),
                                   "source_question": crop["number"], "source_page": entry["source_pages"][0],
                                   "source_bbox": crop["source_bbox"]})
     payload = document.tobytes(garbage=3, deflate=True)
@@ -2330,7 +2406,7 @@ def render_day(plans: list[dict], day: date, note: dict) -> tuple[bytes, dict]:
     with pymupdf.open(stream=payload, filetype="pdf") as check:
         if check.page_count != count:
             raise ValueError("Packet PDF verification failed")
-        manifest = {"day": day.isoformat(), "pipeline": "local-model-v1",
+        manifest = {"day": day.isoformat(), "pipeline": "local-evidence-v2",
                 "planner": note, "question_history": note.get("question_history", {}),
                 "tasks": [{"id": p["task"].key, "subject": p["subject"],
                             "text": p["task"].text, "status": p["task"].status,
@@ -2445,73 +2521,14 @@ def generate_day(import_root: Path, day: date, workflow_root: Path | None, index
     rebuild_asked_question_ledger(workflow)
     prior_question_history = previously_asked_questions(workflow)
     used_question_history = set(prior_question_history)
-    selected, note = select_work(items, day, previously_planned(workflow), roles,
-                                 schedule=schedule)
-    plans = []
-    for task in selected:
-        try:
-            module_plan = explicit_iupac_module_plan(
-                task, index_path, already_asked=used_question_history)
-            plans.append(module_plan or source_plan(
-                task, items, index_path, roles, already_asked=used_question_history))
-        except (OSError, RuntimeError, ValueError, KeyError, TimeoutError) as exc:
-            plans.append({"task": task, "subject": subject_of(task), "sources": [],
-                          "chapter": "", "exercise": "", "question_numbers": [],
-                          "unresolved": [f"Local source-linking step failed: {type(exc).__name__}: {exc}"]})
-    recent_chapters = {}
-    for offset in (3, 2, 1):
-        prior = workflow / "Today’s Work" / (day - timedelta(days=offset)).isoformat() / "Homework Packet.json"
-        if not prior.is_file():
-            continue
-        try:
-            prior_tasks = json.loads(prior.read_text()).get("tasks", [])
-        except (OSError, ValueError):
-            continue
-        for task in prior_tasks:
-            if task.get("subject") in SUBJECTS and task.get("chapter") and not task.get("unresolved") \
-                    and task.get("status") not in {"test_review", "weekly_practice"}:
-                recent_chapters[task["subject"]] = task["chapter"]
-    class_topics = []
-    for event in schedule["upcoming_timetable_events"]:
-        if event["date"] != day.isoformat() or event.get("kind") != "class" or not event.get("subject"):
-            continue
-        chapter = event.get("chapter")
-        if not chapter:
-            # A code identifies the subject. Use only a chapter supported by
-            # matched, recent homework sources, and label it accordingly.
-            recent = [plan for plan in plans if plan["subject"] == event["subject"]
-                      and plan["task"].status != "test_review" and not plan["unresolved"]
-                      and plan["chapter"] and (day - plan["task"].sent.date()).days <= 3]
-            if recent:
-                chapter = max(recent, key=lambda plan: plan["task"].sent)["chapter"]
-            else:
-                chapter = recent_chapters.get(event["subject"])
-        if chapter:
-            class_topics.append({"subject": event["subject"], "chapter": chapter,
-                                 "kind": "Practice for today's class subject"})
-    # A quiet Telegram day still gets a complete, source-backed packet. Fill
-    # subjects with the newest real chapter homework; never invent questions
-    # or reuse a question already recorded in the assignment ledger.
-    plans.extend(daily_subject_fill(items, index_path, day, workflow, plans,
-                                    used_question_history, roles))
-    unavailable = [plan for plan in plans if plan["unresolved"] and plan["task"].status != "test_review"]
-    note["unresolved_tasks"] = [{"id": plan["task"].key, "issues": plan["unresolved"]}
-                                for plan in unavailable]
-    plans = [plan for plan in plans if plan not in unavailable]
-    represented_subjects = {plan["subject"] for plan in plans if plan["subject"] in SUBJECTS}
-    plans.extend(recent_test_carryover_plans(
-        workflow, day, represented_subjects, used_question_history))
-    study_topics = schedule["revision_due"] + class_topics
-    plans.extend(supplemental_practice(
-        index_path, day, study_topics, plans, used_question_history))
-    if study_topics and sum(len(source.get("question_boxes", []))
-                            for plan in plans for source in plan["sources"]) <= 35:
-        worksheet = weekly_worksheet(workflow, day, study_topics,
-                                     already_asked=used_question_history)
-        if worksheet:
-            plans.append(worksheet)
-    # Preserve the required test sets before assigning optional and carry-over work.
-    plans.sort(key=lambda plan: plan["task"].status != "test_review")
+    # Daily publication is deterministic and independent of model startup. The
+    # legacy linker remains available for interactive investigation only.
+    from daily_planner import plan_daily
+    selected, selection_note = select_work(items, day, previously_planned(workflow), None,
+                                           schedule=schedule)
+    plans, note = plan_daily(items, day, workflow, index_path, schedule,
+                             prior_question_history, selected)
+    note.update({k: v for k, v in selection_note.items() if k != "planning_context"})
     budget = budget_questions(plans, schedule)
     note["study_budget"] = budget
     plans = [plan for plan in plans if plan["task"].key not in budget["deferred_task_ids"]]
@@ -2519,7 +2536,7 @@ def generate_day(import_root: Path, day: date, workflow_root: Path | None, index
     note["question_history"] = {
         "previously_assigned_question_ids_checked": len(prior_question_history),
         "duplicate_questions_removed_from_this_packet": removed_packet_repeats,
-        "policy": "A module/DPP/archive question ID is assigned at most once across generated packets.",
+        "policy": "Source hash, page and question number are checked against prior packets.",
     }
     payload, manifest = render_day(plans, day, note)
     required_test_subjects = {plan["subject"] for plan in plans
@@ -2592,7 +2609,7 @@ def generate_day(import_root: Path, day: date, workflow_root: Path | None, index
     else:
         result_warning = None
     return {"state": "created", "packet": str(target), "sidecar": str(sidecar),
-            "pages": manifest["packet_pages"], "tasks": len(selected),
+            "pages": manifest["packet_pages"], "tasks": len(plans),
             "warnings": manifest["warnings"], "question_history": manifest["question_history"],
             "history_warning": result_warning,
             "orphaned_baseline": str(orphan) if 'orphan' in locals() else None}

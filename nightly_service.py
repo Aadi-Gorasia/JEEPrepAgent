@@ -87,6 +87,24 @@ def tick(now: datetime, *, import_root: Path = DEFAULT_ROOT,
             os.close(descriptor)
 
 
+def requested_packet(day: date, *, workflow_root: Path = WORKFLOW_ROOT,
+                     state_root: Path = STATE_ROOT, import_root: Path = DEFAULT_ROOT) -> dict:
+    """Serialize dashboard requests with the scheduled planner."""
+    state_root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_root / "planner_run.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"state": "pending_busy", "reason": "A packet build is already running. Try again after it finishes."}
+        return build_daily_packet(import_root, day, workflow_root,
+                                  state_root / "textbook_index.sqlite3", OllamaRoles(),
+                                  archive_root=state_root)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def _tick_unlocked(now: datetime, *, import_root: Path = DEFAULT_ROOT,
          workflow_root: Path = WORKFLOW_ROOT,
          state_root: Path = STATE_ROOT, downloads_root: Path = DOWNLOADS,
@@ -109,12 +127,20 @@ def _tick_unlocked(now: datetime, *, import_root: Path = DEFAULT_ROOT,
     if not (state_root / "index_complete.json").is_file():
         return _status(state_root, now, actions + [{"plan_pending": "Module index is incomplete"}], "planner")
 
-    # Build tomorrow's packet in the evening, before the 23:00 review run.
-    # Keep retrying through the overnight window; after it closes, report a
-    # missing packet as attention instead of falsely reporting a successful tick.
-    in_build_window = now.time() >= time(20) or now.time() < time(6)
+    # Build tomorrow in the evening. If a scheduled build failed or the Mac
+    # slept through it, also recover today's missing packet on the next tick.
+    # The former overnight-only window left a missed packet unavailable all day.
+    current = workflow_root / "Today’s Work" / now.date().isoformat()
+    current_available = any((folder / "Homework Packet.pdf").is_file()
+                            for folder in (current, current / "Done",
+                                           workflow_root / "Working" / now.date().isoformat()))
+    in_build_window = (now.time() >= time(20) or now.time() < time(6)
+                       or not current_available)
     if in_build_window:
-        planning_day = now.date() + timedelta(days=1) if now.time() >= time(20) else now.date()
+        # Recover a missing current packet first, even during the evening.
+        # The following tick will then prepare tomorrow's packet.
+        planning_day = (now.date() + timedelta(days=1)
+                        if current_available and now.time() >= time(20) else now.date())
         _status(state_root, now, actions, "planner", state="running",
                 stage="Matching homework, verifying questions, and assembling the PDF",
                 day=planning_day.isoformat())

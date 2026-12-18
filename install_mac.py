@@ -30,7 +30,7 @@ LOG_ROOT = Path.home() / "Library" / "Logs" / "JEEPrepAgent"
 
 
 def validate(index_source: Path, repo: Path, python: Path) -> dict:
-    if not (repo / "nightly_service.py").is_file() or not python.is_file():
+    if not all((repo / name).is_file() for name in ("nightly_service.py", "planner_runner.py", "daily_planner.py")) or not python.is_file():
         raise FileNotFoundError("Local service code or Python environment is missing")
     if not (DEFAULT_ROOT / "manifest.sqlite3").is_file():
         raise FileNotFoundError("Telegram import manifest is missing")
@@ -53,7 +53,7 @@ def validate(index_source: Path, repo: Path, python: Path) -> dict:
 
 def planner_plist_data(repo: Path, python: Path) -> bytes:
     job = {"Label": LABEL, "ProgramArguments": ["/usr/bin/caffeinate", "-i",
-                                                   str(python), str(repo / "nightly_service.py")],
+                                                   str(python), str(repo / "planner_runner.py")],
            "WorkingDirectory": str(repo), "StartInterval": 900, "RunAtLoad": True,
            # StartInterval cannot wake a sleeping Mac. Start early enough to
            # leave several hours for retries before the 03:00 study window.
