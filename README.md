@@ -1,5 +1,7 @@
 # JEEPrepAgent
 
+> **Archived project.** JEEPrepAgent is the earlier local packet workflow. I retired it when I moved the study workflow into [JEE Study Hub](https://github.com/Aadi-Gorasia/JEEStudyHub). The hub brings source indexing, verification, submission tracking, reporting and the local assistant into one workspace. This repository remains available as a record of the earlier implementation.
+
 A local Mac workflow for collecting Telegram coursework, preparing daily JEE
 practice PDFs, serving them to an iPad over Tailscale, and reviewing submitted
 work. Source files, Telegram credentials, generated packets and reports stay
